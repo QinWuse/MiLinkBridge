@@ -22,6 +22,7 @@ Thumbs.db
 *.aab
 *.ap_
 *.dex
+*.zip
 
 # local scratch
 .iconwork/
