@@ -1,0 +1,297 @@
+package com.qinwuse.milinkbridge.xposed;
+
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.os.PowerManager;
+import android.service.notification.StatusBarNotification;
+import android.util.Log;
+
+import java.lang.reflect.Method;
+
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
+
+/**
+ * P0 observation hooks. Nothing is modified: each interceptor calls
+ * {@code chain.proceed()} and logs arguments plus the original result.
+ *
+ * <p>Targets (all verified against com.milink.service 18.2.5.0):
+ * <ul>
+ *   <li>OUT direction (Xiaomi -&gt; iPhone), process com.milink.crossdeviceservice:
+ *       {@code com.xiaomi.dist.notification.listener.handle.NotificationHandler}
+ *       <ul>
+ *         <li>{@code handleNotificationTrans(StatusBarNotification)}</li>
+ *         <li>{@code isNotificationValid(StatusBarNotification)}</li>
+ *         <li>{@code isDeviceSupported(StatusBarNotification, DeviceSubInfo)}</li>
+ *       </ul>
+ *   </li>
+ *   <li>IN direction (iPhone -&gt; Xiaomi, ANCS):
+ *       {@code com.xiaomi.dist.xntc.core.handler.NotificationHandler}
+ *       <ul>
+ *         <li>{@code onReceiveData(DeviceInfo, int, byte[])}</li>
+ *         <li>{@code isValidNotification(AncsNotificationSource)}</li>
+ *         <li>{@code isAppSubscribed(String, String)}</li>
+ *       </ul>
+ *   </li>
+ * </ul>
+ */
+final class ObserveHooks {
+    static final int OUT_HOOK_COUNT = 3;
+    static final int IN_HOOK_COUNT = 3;
+    static final String TAG = "MiLinkBridge";
+
+    private static final String OUT_HANDLER =
+            "com.xiaomi.dist.notification.listener.handle.NotificationHandler";
+    private static final String IN_HANDLER =
+            "com.xiaomi.dist.xntc.core.handler.NotificationHandler";
+    private static final String SBN = "android.service.notification.StatusBarNotification";
+    private static final String DEVICE_SUB_INFO =
+            "com.xiaomi.dist.notification.common.data.DeviceSubInfo";
+    private static final String DEVICE_INFO = "com.xiaomi.dist.pairservice.common.DeviceInfo";
+    private static final String ANCS_SOURCE =
+            "com.xiaomi.dist.xntc.core.data.AncsNotificationSource";
+
+    private final XposedModule module;
+
+    private ObserveHooks(XposedModule module) {
+        this.module = module;
+    }
+
+    static int install(XposedModule module, ClassLoader classLoader, boolean out, boolean in) {
+        ObserveHooks hooks = new ObserveHooks(module);
+        ClassLoader cl = classLoader != null ? classLoader : ObserveHooks.class.getClassLoader();
+        int ok = 0;
+        if (out) {
+            ok += hooks.hookOutPost(cl) ? 1 : 0;
+            ok += hooks.hookOutValid(cl) ? 1 : 0;
+            ok += hooks.hookOutDeviceSupported(cl) ? 1 : 0;
+        }
+        if (in) {
+            ok += hooks.hookInReceive(cl) ? 1 : 0;
+            ok += hooks.hookInValid(cl) ? 1 : 0;
+            ok += hooks.hookInSubscribed(cl) ? 1 : 0;
+        }
+        return ok;
+    }
+
+    // ---------------------------------------------------------------- outgoing
+
+    /** Logs every notification that reaches MiLink's outgoing trans pipeline. */
+    private boolean hookOutPost(ClassLoader cl) {
+        return install("OUT-post", OUT_HANDLER, "handleNotificationTrans", cl, chain -> {
+            try {
+                Object arg = chain.getArg(0);
+                if (arg instanceof StatusBarNotification sbn) {
+                    if (!BridgeConfig.isSelfPackage(sbn.getPackageName())) {
+                        Log.i(TAG, "[OUT-post] pkg=" + sbn.getPackageName()
+                                + " id=" + sbn.getId()
+                                + " uid=" + sbn.getUid()
+                                + " user=" + sbn.getUser()
+                                + " key=" + sbn.getKey());
+                    }
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "[OUT-post] log failed", error);
+            }
+            return chain.proceed();
+        });
+    }
+
+    /** Logs the result of MiLink's incoming-notification validity check. */
+    private boolean hookOutValid(ClassLoader cl) {
+        return install("OUT-valid", OUT_HANDLER, "isNotificationValid", cl, chain -> {
+            Object result = chain.proceed();
+            try {
+                Object arg = chain.getArg(0);
+                if (arg instanceof StatusBarNotification sbn) {
+                    if (BridgeConfig.isSelfPackage(sbn.getPackageName())) return result;
+                    android.app.Notification n = sbn.getNotification();
+                    String title = n != null && n.extras != null
+                            ? String.valueOf(n.extras.getCharSequence("android.title")) : null;
+                    String text = n != null && n.extras != null
+                            ? String.valueOf(n.extras.getCharSequence("android.text")) : null;
+                    boolean force = BridgeConfig.FORCE_OUT_VALID;
+                    Log.i(TAG, "[OUT-valid] result=" + result
+                            + (force && !Boolean.TRUE.equals(result) ? " -> forced=true" : "")
+                            + " pkg=" + sbn.getPackageName()
+                            + " user=" + sbn.getUser()
+                            + " flags=0x" + (n != null ? Integer.toHexString(n.flags) : "?")
+                            + " category=" + (n != null ? n.category : null)
+                            + " titleLen=" + length(title)
+                            + " textLen=" + length(text));
+                    if (force) return Boolean.TRUE;
+                } else {
+                    Log.i(TAG, "[OUT-valid] result=" + result + " arg0=" + safe(arg));
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "[OUT-valid] log failed", error);
+            }
+            return result;
+        });
+    }
+
+    /**
+     * Logs the per-device gate: subscription allow-list + lock-screen state.
+     * This is where the app whitelist and the "locked screen only" rule live.
+     */
+    private boolean hookOutDeviceSupported(ClassLoader cl) {
+        return install("OUT-device", OUT_HANDLER, "isDeviceSupported", cl, chain -> {
+            Object result = chain.proceed();
+            try {
+                Object arg0 = chain.getArg(0);
+                Object arg1 = chain.getArg(1);
+                String pkg = arg0 instanceof StatusBarNotification sbn
+                        ? sbn.getPackageName() : safe(arg0);
+                if (BridgeConfig.isSelfPackage(pkg)) return result;
+                int deviceType = deviceType(arg1);
+                boolean force = BridgeConfig.FORCE_OUT_DEVICE
+                        && deviceType == BridgeConfig.DEVICE_TYPE_IPHONE;
+                Log.i(TAG, "[OUT-device] result=" + result
+                        + (force && !Boolean.TRUE.equals(result) ? " -> forced=true" : "")
+                        + " pkg=" + pkg
+                        + " deviceType=" + deviceType
+                        + " deviceSubInfo=" + safe(arg1, 1600));
+                if (force) return Boolean.TRUE;
+            } catch (Throwable error) {
+                Log.w(TAG, "[OUT-device] log failed", error);
+            }
+            return result;
+        });
+    }
+
+    /** Reads DeviceSubInfo.getDeviceType() reflectively; -1 when unavailable. */
+    private static int deviceType(Object deviceSubInfo) {
+        if (deviceSubInfo == null) return -1;
+        try {
+            Method getter = deviceSubInfo.getClass().getMethod("getDeviceType");
+            Object value = getter.invoke(deviceSubInfo);
+            return value instanceof Integer ? (Integer) value : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    // ---------------------------------------------------------------- incoming
+
+    /** Logs every ANCS payload (source / data) arriving from the iPhone. */
+    private boolean hookInReceive(ClassLoader cl) {
+        return install("IN-receive", IN_HANDLER, "onReceiveData", cl, chain -> {
+            Object result = chain.proceed();
+            try {
+                Object deviceInfo = chain.getArg(0);
+                Object type = chain.getArg(1);
+                Object data = chain.getArg(2);
+                Log.i(TAG, "[IN-receive] type=" + type
+                        + " dataLen=" + (data instanceof byte[] arr ? arr.length : -1)
+                        + " deviceInfo=" + safe(deviceInfo));
+            } catch (Throwable error) {
+                Log.w(TAG, "[IN-receive] log failed", error);
+            }
+            return result;
+        });
+    }
+
+    /** Logs MiLink's iPhone notification validity check (category / event flags). */
+    private boolean hookInValid(ClassLoader cl) {
+        return install("IN-valid", IN_HANDLER, "isValidNotification", cl, chain -> {
+            Object result = chain.proceed();
+            try {
+                boolean force = BridgeConfig.FORCE_IN_VALID;
+                Log.i(TAG, "[IN-valid] result=" + result
+                        + (force && !Boolean.TRUE.equals(result) ? " -> forced=true" : "")
+                        + " source=" + safe(chain.getArg(0)));
+                if (force) return Boolean.TRUE;
+            } catch (Throwable error) {
+                Log.w(TAG, "[IN-valid] log failed", error);
+            }
+            return result;
+        });
+    }
+
+    /** Logs the per-app subscription gate for iPhone notifications. */
+    private boolean hookInSubscribed(ClassLoader cl) {
+        return install("IN-subscribed", IN_HANDLER, "isAppSubscribed", cl, chain -> {
+            Object result = chain.proceed();
+            try {
+                boolean force = BridgeConfig.FORCE_IN_SUBSCRIBED;
+                Log.i(TAG, "[IN-subscribed] result=" + result
+                        + (force && !Boolean.TRUE.equals(result) ? " -> forced=true" : "")
+                        + " deviceId=" + safe(chain.getArg(0))
+                        + " appIdentifier=" + safe(chain.getArg(1)));
+                if (force) return Boolean.TRUE;
+            } catch (Throwable error) {
+                Log.w(TAG, "[IN-subscribed] log failed", error);
+            }
+            return result;
+        });
+    }
+
+    // ---------------------------------------------------------------- plumbing
+
+    @FunctionalInterface
+    private interface ChainInterceptor {
+        Object intercept(XposedInterface.Chain chain) throws Throwable;
+    }
+
+    private boolean install(String label, String className, String methodName,
+                            ClassLoader cl, ChainInterceptor interceptor) {
+        try {
+            // Primitive / array signature fragments are resolved dynamically below.
+            Method method = switch (label) {
+                case "OUT-post" -> resolve(cl, className, methodName, SBN);
+                case "OUT-valid" -> resolve(cl, className, methodName, SBN);
+                case "OUT-device" -> resolve(cl, className, methodName, SBN, DEVICE_SUB_INFO);
+                case "IN-receive" -> resolve(cl, className, methodName, DEVICE_INFO, "int", "byte[]");
+                case "IN-valid" -> resolve(cl, className, methodName, ANCS_SOURCE);
+                case "IN-subscribed" -> resolve(cl, className, methodName, "java.lang.String", "java.lang.String");
+                default -> throw new IllegalArgumentException("unknown hook " + label);
+            };
+            module.hook(method).intercept(chain -> interceptor.intercept(chain));
+            Log.i(TAG, "[hook-ok] " + label + " -> " + className + "#" + methodName
+                    + "(" + method.getParameterCount() + " args)");
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "[hook-fail] " + label + " -> " + className + "#" + methodName
+                    + " : " + error, error);
+            return false;
+        }
+    }
+
+    private static Method resolve(ClassLoader cl, String className, String methodName,
+                                  String... parameterTypeNames) throws Exception {
+        Class<?> owner = Class.forName(className, false, cl);
+        Class<?>[] params = new Class<?>[parameterTypeNames.length];
+        for (int i = 0; i < parameterTypeNames.length; i++) {
+            String name = parameterTypeNames[i];
+            params[i] = switch (name) {
+                case "int" -> int.class;
+                case "long" -> long.class;
+                case "boolean" -> boolean.class;
+                case "byte[]" -> byte[].class;
+                default -> Class.forName(name, false, cl);
+            };
+        }
+        Method method = owner.getDeclaredMethod(methodName, params);
+        method.setAccessible(true);
+        return method;
+    }
+
+    private static int length(String value) {
+        return value == null || "null".equals(value) ? -1 : value.length();
+    }
+
+    private static String safe(Object value) {
+        return safe(value, 400);
+    }
+
+    private static String safe(Object value, int limit) {
+        if (value == null) return "null";
+        String text;
+        try {
+            text = String.valueOf(value);
+        } catch (Throwable error) {
+            text = "<toString failed: " + error + ">";
+        }
+        return text.length() > limit ? text.substring(0, limit) + "..." : text;
+    }
+}

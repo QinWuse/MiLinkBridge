@@ -1,0 +1,82 @@
+# 架构与逆向分析
+
+本文记录 MiLink Bridge 对小米互联服务（`com.milink.service`，实测版本 `18.2.5.0`，HyperOS 4 / Android 17）的分析结论与 Hook 设计。
+
+## 1. 两个传输方向
+
+| 方向 | 通道 | 处理进程 | 过滤位置 |
+|------|------|----------|----------|
+| iPhone → 小米 | BLE ANCS（Apple Notification Center Service） | `com.milink.service.persistent` | 手机侧本地判断，可 Hook |
+| 小米 → iPhone | 小米云（APNs 推送） | `com.milink.crossdeviceservice` | 手机侧本地判断 + 云端校验 |
+
+## 2. iPhone → 小米（ANCS）
+
+iPhone 作为 BLE 外设把系统通知通过 ANCS 推送到手机，小米互联服务读取后自行过滤并展示：
+
+```text
+AncsGattClient / AncsServiceHandler
+  └─ xntc.core.handler.NotificationHandler.onReceiveData(deviceInfo, type, data)
+       ├─ type=1 NotificationSource
+       │    ├─ EventID==2                         → 取消通知
+       │    ├─ isValidNotification(source)        → 类别/事件过滤
+       │    └─ 通过后向 iPhone 请求通知正文
+       └─ type=2 NotificationData
+            ├─ 解析 AncsNotificationData（appIdentifier / title / message / date）
+            ├─ isAppSubscribed(deviceId, appId)   → 应用订阅名单过滤
+            └─ NotificationPresenter.handleNotification(data)
+                 ├─ 短信 / 电话 → 专用 Handler
+                 └─ 其它 → NotificationController.showNotification(data)
+                      └─ createNotificationBuilder(...) → getBitmap(ctx, getIconRes(appId, ctx))
+```
+
+### 过滤点
+
+1. **类别过滤**（`isValidNotification`）：只允许 `EventID==0`、`(eventFlag & 4)==0` 且 `categoryID ∈ {0, 1, 4}`（Other / Social / News）。邮件（category 6）、娱乐、健康、金融等类别在请求正文之前就被丢弃。
+2. **订阅名单**（`isAppSubscribed`）：要求 iOS bundle id 出现在该设备的 `subscribedAppList` 中，否则直接丢弃。实测 iPhone 的订阅名单只有 `com.android.incallui`、`com.android.mms`、`com.tencent.mm`、`com.tencent.mobileqq`，而其他设备（如手表）的名单可以包含更多应用。
+3. **未知应用表现**：`AppPkgId` 只识别少数内置包名，其余应用在 `NotificationController.getIconRes` 返回占位图 `circulate_icon`，没有应用名与图标。
+
+### 模块 Hook
+
+| 目标方法 | 处理 |
+|----------|------|
+| `xntc.core.handler.NotificationHandler#isValidNotification(AncsNotificationSource)` | 强制返回 `true` |
+| `xntc.core.handler.NotificationHandler#isAppSubscribed(String, String)` | 强制返回 `true` |
+
+结论：ANCS 原始通知已全量到达手机，只需放行上述两个判断即可让任意 iOS 应用的通知落到小米通知栏。
+
+### 图标解析
+
+`NotificationController.createNotificationBuilder()` 调用 `getBitmap(ctx, getIconRes(appId, ctx))`，得到的位图同时用于通知大图标与 HyperOS 扩展字段（`hyperOs.msgProfile` / `miui.appIcon`）。
+
+模块的 `IconHooks`：
+
+1. 包装 `createNotificationBuilder`，把第 2 个参数（iOS bundle id）放入当前线程的 `ThreadLocal`；
+2. 拦截静态方法 `getBitmap(Context, int)`，在存在 iOS bundle id 时按以下顺序解析图标：
+   - `AppIconResolver.resolvePackage`：别名表 + 包名归一化（`iphone → android`、去除 `4iphone`/`4ios` 后缀）匹配小米已安装应用 → 读取启动器图标；
+   - `IconStore`：查询 `https://itunes.apple.com/lookup?bundleId=<id>&country=cn`，取 `artworkUrl512` 下载并缓存；
+   - `AppIconResolver.fallbackBadge`：未命中或下载中时绘制品牌色文字徽标。
+
+## 3. 小米 → iPhone（小米云）
+
+```text
+NotifTransListenerService.onNotificationPosted(sbn)
+  └─ listener.handle.NotificationHandler.handleNotificationTrans(sbn)
+       ├─ isNotificationValid(sbn)
+       └─ isDeviceSupported(sbn, deviceSubInfo)
+            └─ iPhone 走 NotificationToCloudClient.sendMessageToCloud(..., packageName, cb)
+```
+
+过滤点：
+
+- `isNotificationValid`：过滤分身通知、Group summary、空标题/正文等；
+- `isDeviceSupported`：检查设备开关、**包名必须在订阅名单内**、且仅锁屏/息屏时流转；
+- **云端校验**：实测客户端放行 `com.android.shell` 通知后，云端返回 `code=90300, reason='need subscribe Info.'`，并触发退订。只靠客户端 Hook 无法绕过服务端校验。
+
+模块目前只对 `deviceType=11`（iPhone）强制放行 `isDeviceSupported`，并排除 `com.milink.service`/`com.qinwuse.milinkbridge` 自身通知以防止镜像通知被再次回发。要覆盖全部应用，后续需要把包名注册进云端订阅（尚未验证云端是否接受）或改用推送旁路（例如 Bark）。
+
+## 4. 稳定性约定
+
+- 所有 Hook 在装载时单独 try/catch，失败仅记录 `[hook-fail]` 并保持系统原逻辑；
+- 拦截器内部异常一律回退到 `chain.proceed()`，不向系统服务抛出；
+- 图标加载失败时依次回退到 App Store 缓存、文字徽标、原始占位图；
+- 图标下载限制响应大小与超时，且在后台单线程执行，不阻塞通知构建。
