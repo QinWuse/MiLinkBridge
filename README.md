@@ -1,10 +1,12 @@
 # MiLink Bridge
 
+<img src="docs/assets/icon.png" width="96" align="right" alt="MiLink Bridge 图标" />
+
 **让 iPhone 的通知不受应用白名单限制地出现在小米 HyperOS 手机上，并同步对应的应用图标。**
 
 一个面向小米澎湃互联（`com.milink.service`）的 LSPosed 模块。它通过 Hook 小米互联服务内部的过滤逻辑，解除「iPhone → 小米」方向上的通知类别限制和 4 应用订阅名单限制，同时按 iOS 包名自动匹配/下载应用图标，让镜像通知在小米通知栏里看起来和原生通知一样。
 
-> 当前版本：**v0.5.0**。仅建议在本人名下的设备上自用，详见 [免责声明](#免责声明)。
+> 当前版本：**v0.6.0**。内置 HyperOS 风格管理界面：可按应用开关通知同步、查看 iPhone 通知历史记录。仅建议在本人名下的设备上自用，详见 [免责声明](#免责声明)。
 
 ---
 
@@ -14,6 +16,11 @@
 |------|------|------|
 | iPhone → 小米：全应用通知放行 | ✅ 已完成 | 解除 ANCS 通知的类别限制（`isValidNotification`）和 iOS 应用订阅名单（`isAppSubscribed`），邮件、抖音、淘宝、闲鱼、WorkBuddy、菜鸟等非四类应用均可显示 |
 | 应用图标同步 | ✅ 已完成 | 小米本机已安装的应用直接读取本地图标；未安装的应用按 iOS 包名查询 App Store 公开接口并缓存官方图标；首次遇到时临时显示文字徽标 |
+| HyperOS 风格管理界面 | ✅ 已完成 | 渐变状态卡片、统计数字、分段标签、圆角卡片列表与自绘开关，支持实时刷新 |
+| 手动拉取图标资源 | ✅ 已完成 | 一键为所有已记录应用下载图标，带进度提示 |
+| App Store 地区选择 | ✅ 已完成 | 支持中/港/台/美/日/韩/新/英/德/法十个地区，切换后即时生效 |
+| 按应用控制同步 | ✅ 已完成 | 为每个出现过通知的 iPhone 应⽤提供独立开关；关闭后该应用的新通知会被拦截，历史仍会记录并标记「已拦截」 |
+| 通知历史记录 | ✅ 已完成 | 记录每条来自 iPhone 的通知：应用图标与名称、时间、标题、正文摘要、拦截状态，最多保留最近 300 条，支持清空 |
 | 防止自转发回环 | ✅ 已完成 | 小米互联服务自己展示的镜像通知不会被再次外发 |
 | 小米 → iPhone：解除客户端限制 | ⚠️ 部分可用 | 客户端已放行 iPhone 目标的订阅名单与锁屏限制，但小米云端仍会以 `90300 need subscribe Info` 拒绝白名单外包名，需后续云端订阅注册或推送旁路 |
 | 读取 iOS 已安装应用列表 | ❌ 不支持 | 蓝牙 ANCS 协议不会暴露 iPhone 应用列表，只会在通知到达时提供对应应用的 bundle id |
@@ -63,6 +70,15 @@ iPhone 通过 ANCS 协议把系统通知全量推到手机，小米互联服务�
 - `listener.handle.NotificationHandler#isDeviceSupported`：仅对 `deviceType=11`（iPhone）强制返回 `true`，绕过订阅名单与锁屏限制；排除 `com.milink.service` / `com.qinwuse.milinkbridge` 自身通知。
 - 云端回包 `90300` 仍会退订白名单外的包名，因此该方向的原生通道目前无法覆盖全部应用。
 
+### 4. 应用开关与通知历史（`com.milink.service.persistent`）
+
+| Hook 目标 | 作用 |
+|-----------|------|
+| `NotificationPresenter#handleNotification(NotificationData)` | 按应用开关决定放行或拦截通知，并把每条通知写入历史 |
+
+- **应用开关**：只勾选作用域内的 hook 进程会通过 `ContentResolver` 查询应用导出的本地 Provider（`content://com.qinwuse.milinkbridge.bridge/config`）读取每个 iOS 应用是否允许同步；关闭的应用在展示前直接拦截，不会出现在小米通知栏。配置在进程内缓存 2 秒并异步刷新，切换开关后最迟下一条通知生效。
+- **通知历史**：每条到达的 iPhone 通知（包含被拦截的）都会记录时间、iOS 包名、标题、正文、来源设备名与状态，写入应用私有 SQLite（`cache` 之外的 `databases/bridge.db`），界面通过 `ContentObserver` 实时刷新。
+
 更详细的逆向分析见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 构建
@@ -99,6 +115,7 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 |------|------|
 | `[IN-valid]` | iPhone 通知类别/事件校验结果，`-> forced=true` 表示被模块放行 |
 | `[IN-subscribed]` | iOS 应用是否在订阅名单，`-> forced=true` 表示被模块放行 |
+| `[IN-present]` | 展示前的应用开关判定结果：`shown` 或 `blocked`（含 uid、标题/正文字符数、设备名） |
 | `[icon]` | 图标解析结果：`<iOS包名> -> <Android包名>` / `-> appstore` / `-> badge(应用名)` |
 | `OUT-post` / `OUT-valid` / `OUT-device` | 小米 → iPhone 外发链路的观测日志 |
 | `fetch failed` | App Store 图标查询或下载失败（会继续使用文字徽标） |
@@ -106,9 +123,11 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 ## 隐私与安全
 
 - 模块仅作用于 `com.milink.service`，不读取、不上传任何通知内容。
+- 通知历史与每个应用的开关只保存在 MiLink Bridge 应用自己的私有数据库 `bridge.db` 中；本地导出型 ContentProvider 只服务于同机的模块进程，不联网、不包含任何账号信息。
 - 图标同步只会把**收到通知的 iOS 包名**发送给 Apple 的公开查询接口 `itunes.apple.com`，不包含通知正文、设备标识或任何个人信息。
 - 下载的图标缓存位于小米互联服务自己的私有缓存目录中。
 - 所有 Hook 异常都会被捕获并回退到原始逻辑，避免影响系统服务稳定性。
+- 关掉某个应用的同步只影响之后新到达的通知，已经显示在通知栏里的历史通知不会被撤回。
 
 ## 项目结构
 
@@ -119,16 +138,26 @@ MiLinkBridge/
 │   └── src/main/
 │       ├── AndroidManifest.xml
 │       ├── java/com/qinwuse/milinkbridge/
-│       │   ├── app/MainActivity.java             # 模块状态与使用说明页
+│       │   ├── app/                              # HyperOS 风格界面
+│       │   │   ├── MainActivity.java             # 统计卡片 / 应用开关 / 通知历史
+│       │   │   └── HyperSwitch.java              # 自绘胶囊开关
+│       │   ├── data/
+│       │   │   ├── BridgeContract.java           # Provider URI 与列定义
+│       │   │   └── BridgeProvider.java           # 本地配置 + 历史 SQLite Provider
+│       │   ├── icon/
+│       │   │   ├── AppIconResolver.java          # iOS → Android 应用映射、徽标兜底
+│       │   │   └── IconStore.java                # App Store 图标查询与缓存
 │       │   └── xposed/
 │       │       ├── BridgeModule.java             # 模块入口，按进程装载 Hook
 │       │       ├── BridgeConfig.java             # 功能开关
-│       │       ├── ObserveHooks.java             # IN/OUT 方向放行与观测 Hook
-│       │       ├── IconHooks.java                # 图标替换 Hook
-│       │       ├── AppIconResolver.java          # iOS → Android 应用映射与徽标兜底
-│       │       └── IconStore.java                # App Store 图标查询与缓存
+│       │       ├── BridgeClient.java             # 读取开关、写入历史的进程间客户端
+│       │       ├── ObserveHooks.java             # IN/OUT 放行、应用开关与历史 Hook
+│       │       └── IconHooks.java                # 图标替换 Hook
+│       ├── res/                                  # 自适应图标、HyperOS 风格布局与配色
 │       └── resources/META-INF/xposed/            # module.prop / scope.list / java_init.list
-├── docs/ARCHITECTURE.md                          # 逆向分析与 Hook 设计
+├── docs/
+│   ├── ARCHITECTURE.md                           # 逆向分析与 Hook 设计
+│   └── assets/icon.png                           # 应用图标
 ├── CHANGELOG.md
 ├── LICENSE
 └── README.md

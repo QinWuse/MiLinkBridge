@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mi_blue">#3482FF</color>
+    <color name="mi_violet">#7C5CFC</color>
+    <color name="bg_page">#F4F5F8</color>
+    <color name="bg_card">#FFFFFF</color>
+    <color name="bg_segment">#E9EBEF</color>
+    <color name="text_primary">#17181C</color>
+    <color name="text_secondary">#7B808B</color>
+    <color name="text_tertiary">#A6ABB5</color>
+    <color name="divider">#F0F1F5</color>
+    <color name="switch_track_off">#D9DBE0</color>
+    <color name="status_blocked">#FF453A</color>
+    <color name="status_blocked_bg">#FFF0EE</color>
+    <color name="white">#FFFFFF</color>
+</resources>

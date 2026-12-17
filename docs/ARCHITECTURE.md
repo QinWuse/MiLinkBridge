@@ -41,8 +41,28 @@ AncsGattClient / AncsServiceHandler
 |----------|------|
 | `xntc.core.handler.NotificationHandler#isValidNotification(AncsNotificationSource)` | 强制返回 `true` |
 | `xntc.core.handler.NotificationHandler#isAppSubscribed(String, String)` | 强制返回 `true` |
+| `NotificationPresenter#handleNotification(NotificationData)` | 展示前查询应用开关：被用户关闭的应用直接拦截（返回 `null`），否则继续原逻辑；无论展示还是拦截都写入通知历史 |
 
 结论：ANCS 原始通知已全量到达手机，只需放行上述两个判断即可让任意 iOS 应用的通知落到小米通知栏。
+
+### 应用开关与历史记录的数据流
+
+界面（`com.qinwuse.milinkbridge` 进程）与 Hook（`com.milink.service.persistent` 进程）分属不同 UID，通过应用导出的本地 ContentProvider 通信：
+
+```text
+[UI 开关切换] → ContentResolver.update(content://com.qinwuse.milinkbridge.bridge/config)
+                       │  （JSON：{"apps":{"<ios bundle id>":false}}）
+                       ▼
+[Hook 进程] BridgeClient.isAppEnabled() 同步查询 + 2 秒缓存 → 决定放行 / 拦截
+                       │
+                       ▼
+[Hook 进程] BridgeClient.recordHistory() 异步 insert(content://.../history)
+                       │
+                       ▼
+[UI] ContentObserver → 实时刷新统计、应用列表与历史列表
+```
+
+历史记录字段：时间、iOS bundle id、标题、正文、来源设备名、通知 UID、状态（`1` 已同步 / `0` 已拦截）；数据库最多保留最近 300 条。
 
 ### 图标解析
 
@@ -74,7 +94,11 @@ NotifTransListenerService.onNotificationPosted(sbn)
 
 模块目前只对 `deviceType=11`（iPhone）强制放行 `isDeviceSupported`，并排除 `com.milink.service`/`com.qinwuse.milinkbridge` 自身通知以防止镜像通知被再次回发。要覆盖全部应用，后续需要把包名注册进云端订阅（尚未验证云端是否接受）或改用推送旁路（例如 Bark）。
 
-## 4. 稳定性约定
+## 4. 界面
+
+管理界面采用 HyperOS 风格：标题栏、蓝紫渐变状态卡片（设备名与今日同步 / 记录应用 / 已拦截统计）、分段标签（应用开关 / 通知历史）、白色圆角卡片列表与自绘 `HyperSwitch` 胶囊开关。应用行与历史行复用 `icon` 包下的图标解析逻辑：已安装应用取本地图标，未安装应用取 App Store 缓存图标或文字徽标。
+
+## 5. 稳定性约定
 
 - 所有 Hook 在装载时单独 try/catch，失败仅记录 `[hook-fail]` 并保持系统原逻辑；
 - 拦截器内部异常一律回退到 `chain.proceed()`，不向系统服务抛出；

@@ -6,6 +6,9 @@ import android.os.PowerManager;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
+import com.qinwuse.milinkbridge.data.BridgeContract;
+
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedInterface;
@@ -37,7 +40,7 @@ import io.github.libxposed.api.XposedModule;
  */
 final class ObserveHooks {
     static final int OUT_HOOK_COUNT = 3;
-    static final int IN_HOOK_COUNT = 3;
+    static final int IN_HOOK_COUNT = 4;
     static final String TAG = "MiLinkBridge";
 
     private static final String OUT_HANDLER =
@@ -50,6 +53,10 @@ final class ObserveHooks {
     private static final String DEVICE_INFO = "com.xiaomi.dist.pairservice.common.DeviceInfo";
     private static final String ANCS_SOURCE =
             "com.xiaomi.dist.xntc.core.data.AncsNotificationSource";
+    private static final String IN_PRESENTER =
+            "com.xiaomi.dist.notification.handler.NotificationPresenter";
+    private static final String NOTIFICATION_DATA =
+            "com.xiaomi.dist.notification.handler.data.NotificationData";
 
     private final XposedModule module;
 
@@ -70,6 +77,7 @@ final class ObserveHooks {
             ok += hooks.hookInReceive(cl) ? 1 : 0;
             ok += hooks.hookInValid(cl) ? 1 : 0;
             ok += hooks.hookInSubscribed(cl) ? 1 : 0;
+            ok += hooks.hookInPresent(cl) ? 1 : 0;
         }
         return ok;
     }
@@ -226,6 +234,97 @@ final class ObserveHooks {
         });
     }
 
+    /**
+     * Applies the per-app toggle and records history right before MiLink
+     * hands an incoming iPhone notification to its presenters.
+     */
+    private boolean hookInPresent(ClassLoader cl) {
+        return install("IN-present", IN_PRESENTER, "handleNotification", cl, chain -> {
+            Object arg = chain.getArg(0);
+            if (arg == null) return chain.proceed();
+
+            String appId = "";
+            String title = "";
+            String message = "";
+            String device = "";
+            int uid = -1;
+            try {
+                appId = str(call(arg, "appIdentifier"));
+                title = str(call(arg, "title"));
+                message = str(call(arg, "message"));
+                Object source = call(arg, "sourceDeviceInfo");
+                if (source != null) device = str(call(source, "deviceName"));
+                Object uidValue = call(arg, "notificationUid");
+                if (uidValue instanceof Integer) uid = (Integer) uidValue;
+            } catch (Throwable error) {
+                Log.w(TAG, "[IN-present] parse failed, passing through", error);
+                return chain.proceed();
+            }
+            if (appId.isEmpty()) return chain.proceed();
+
+            Context context = null;
+            try {
+                Object presenter = chain.getThisObject();
+                if (presenter != null) context = presenterContext(presenter);
+            } catch (Throwable error) {
+                Log.w(TAG, "[IN-present] context lookup failed: " + error);
+            }
+
+            if (context != null && BridgeConfig.ENABLE_APP_FILTER
+                    && !BridgeClient.isAppEnabled(context, appId)) {
+                Log.i(TAG, "[IN-present] app=" + appId + " -> blocked(uid=" + uid
+                        + ", titleLen=" + length(title) + ", textLen=" + length(message) + ")");
+                if (BridgeConfig.ENABLE_HISTORY) {
+                    BridgeClient.recordHistory(context, appId, title, message, device, uid,
+                            BridgeContract.STATUS_BLOCKED);
+                }
+                return null;
+            }
+
+            Object result = chain.proceed();
+            Log.i(TAG, "[IN-present] app=" + appId + " -> shown(uid=" + uid
+                    + ", titleLen=" + length(title) + ", textLen=" + length(message)
+                    + ", device=" + device + ")");
+            if (context != null && BridgeConfig.ENABLE_HISTORY) {
+                BridgeClient.recordHistory(context, appId, title, message, device, uid,
+                        BridgeContract.STATUS_SYNCED);
+            }
+            return result;
+        });
+    }
+
+    private static Object call(Object target, String methodName) throws Exception {
+        Method method = target.getClass().getMethod(methodName);
+        return method.invoke(target);
+    }
+
+    private static String str(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    /** Reads NotificationPresenter#mContext once and caches the reflected field. */
+    private static volatile Field presenterContextField;
+
+    private static Context presenterContext(Object presenter) throws Exception {
+        Field field = presenterContextField;
+        if (field == null) {
+            Class<?> type = presenter.getClass();
+            while (type != null) {
+                try {
+                    field = type.getDeclaredField("mContext");
+                    field.setAccessible(true);
+                    presenterContextField = field;
+                    break;
+                } catch (NoSuchFieldException ignored) {
+                    type = type.getSuperclass();
+                }
+            }
+        }
+        if (field == null) return null;
+        Object value = field.get(presenter);
+        return value instanceof Context ? (Context) value : null;
+    }
+
     // ---------------------------------------------------------------- plumbing
 
     @FunctionalInterface
@@ -244,6 +343,7 @@ final class ObserveHooks {
                 case "IN-receive" -> resolve(cl, className, methodName, DEVICE_INFO, "int", "byte[]");
                 case "IN-valid" -> resolve(cl, className, methodName, ANCS_SOURCE);
                 case "IN-subscribed" -> resolve(cl, className, methodName, "java.lang.String", "java.lang.String");
+                case "IN-present" -> resolve(cl, className, methodName, NOTIFICATION_DATA);
                 default -> throw new IllegalArgumentException("unknown hook " + label);
             };
             module.hook(method).intercept(chain -> interceptor.intercept(chain));

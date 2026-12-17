@@ -4,6 +4,9 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.util.Log;
 
+import com.qinwuse.milinkbridge.icon.AppIconResolver;
+import com.qinwuse.milinkbridge.icon.IconStore;
+
 import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedInterface;
@@ -88,7 +91,7 @@ final class IconHooks {
                                     return icon;
                                 }
                             }
-                            Bitmap remote = IconStore.cachedOrFetch(context, appId);
+                            Bitmap remote = IconStore.cachedOrFetch(context, appId, BridgeClient.getRegion());
                             if (remote != null) {
                                 Log.i(TAG, "[icon] " + appId + " -> appstore");
                                 return remote;

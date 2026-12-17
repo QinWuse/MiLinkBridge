@@ -26,6 +26,12 @@ final class BridgeConfig {
     /** iPhone -> Xiaomi: show the matching Android app icon instead of circulate_icon. */
     static final boolean ENABLE_ICON_SYNC = true;
 
+    /** iPhone -> Xiaomi: honour per-app switches stored by the companion app UI. */
+    static final boolean ENABLE_APP_FILTER = true;
+
+    /** iPhone -> Xiaomi: record every incoming notification in the app history. */
+    static final boolean ENABLE_HISTORY = true;
+
     /** Device type of iPhone targets in MiLink's DeviceSubInfo (observed on 18.2.5.0). */
     static final int DEVICE_TYPE_IPHONE = 11;
 

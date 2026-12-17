@@ -1,63 +1,622 @@
 package com.qinwuse.milinkbridge.app;
 
 import android.app.Activity;
-import android.content.pm.PackageManager;
+import android.app.AlertDialog;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.database.ContentObserver;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Bundle;
-import android.view.ViewGroup;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.qinwuse.milinkbridge.BuildConfig;
+import com.qinwuse.milinkbridge.R;
+import com.qinwuse.milinkbridge.data.BridgeContract;
+import com.qinwuse.milinkbridge.icon.AppIconResolver;
+import com.qinwuse.milinkbridge.icon.IconStore;
 
-/** Module status screen: static feature summary and setup instructions. */
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * HyperOS-styled dashboard: shows sync stats, lets the user toggle sync per
+ * iOS app and browse the history of synced / blocked iPhone notifications.
+ */
 public class MainActivity extends Activity {
+    private static final String TAG = "MiLinkBridgeUI";
+    private static final String[] REGION_CODES = {"cn", "hk", "tw", "us", "jp", "kr", "sg", "gb", "de", "fr"};
+    private static final String[] REGION_NAMES = {
+            "中国大陆 (CN)", "中国香港 (HK)", "中国台湾 (TW)", "美国 (US)", "日本 (JP)",
+            "韩国 (KR)", "新加坡 (SG)", "英国 (GB)", "德国 (DE)", "法国 (FR)"
+    };
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Set<String> disabledApps = new LinkedHashSet<>();
+    private final Set<String> reloadRequested = new HashSet<>();
+    private final ExecutorService iconIo = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "MB-IconPull");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private ScrollView scroll;
+    private TextView tvVersion;
+    private TextView tvHeroDevice;
+    private TextView tvHeroStatus;
+    private TextView tvStatToday;
+    private TextView tvStatApps;
+    private TextView tvStatBlocked;
+    private TextView tabApps;
+    private TextView tabHistory;
+    private LinearLayout sectionApps;
+    private LinearLayout sectionHistory;
+    private LinearLayout containerApps;
+    private LinearLayout containerHistory;
+    private TextView btnPullIcons;
+    private TextView tvRegionValue;
+
+    private final List<HistoryItem> history = new ArrayList<>();
+    private boolean showAppsTab = true;
+    private boolean reloadScheduled = false;
+    private boolean pullingIcons = false;
+    private String appStoreRegion = BridgeContract.DEFAULT_REGION;
+
+    private final ContentObserver historyObserver = new ContentObserver(handler) {
+        @Override
+        public void onChange(boolean selfChange) {
+            loadData();
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        float density = getResources().getDisplayMetrics().density;
-        int pad = (int) (24 * density);
-
-        TextView text = new TextView(this);
-        text.setTextSize(15);
-        text.setLineSpacing(0, 1.25f);
-        text.setPadding(pad, pad * 2, pad, pad);
-        text.setTextIsSelectable(true);
-        text.setText(buildText());
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(text, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setContentView(scroll);
+        setupWindow();
+        setContentView(R.layout.activity_main);
+        bindViews();
+        setupInsets();
+        tvVersion.setText("MiLink Bridge · v" + BuildConfig.VERSION_NAME);
+        tabApps.setOnClickListener(v -> selectTab(true));
+        tabHistory.setOnClickListener(v -> selectTab(false));
+        findViewById(R.id.btn_refresh).setOnClickListener(v -> {
+            loadData();
+            Toast.makeText(this, "已刷新", Toast.LENGTH_SHORT).show();
+        });
+        findViewById(R.id.btn_clear).setOnClickListener(v -> confirmClearHistory());
+        btnPullIcons.setOnClickListener(v -> startPullIcons());
+        tvRegionValue.setOnClickListener(v -> showRegionDialog());
+        updateRegionLabel();
+        selectTab(true);
+        loadData();
     }
 
-    private String buildText() {
-        String milinkVersion = "未安装";
+    @Override
+    protected void onResume() {
+        super.onResume();
+        getContentResolver().registerContentObserver(BridgeContract.URI_HISTORY, true, historyObserver);
+        loadData();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
         try {
-            milinkVersion = getPackageManager()
-                    .getPackageInfo("com.milink.service", 0).versionName;
-        } catch (PackageManager.NameNotFoundException ignored) {
+            getContentResolver().unregisterContentObserver(historyObserver);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void setupWindow() {
+        Window window = getWindow();
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        window.getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    }
+
+    private void bindViews() {
+        scroll = findViewById(R.id.scroll);
+        tvVersion = findViewById(R.id.tv_version);
+        tvHeroDevice = findViewById(R.id.tv_hero_device);
+        tvHeroStatus = findViewById(R.id.tv_hero_status);
+        tvStatToday = findViewById(R.id.tv_stat_today);
+        tvStatApps = findViewById(R.id.tv_stat_apps);
+        tvStatBlocked = findViewById(R.id.tv_stat_blocked);
+        tabApps = findViewById(R.id.tab_apps);
+        tabHistory = findViewById(R.id.tab_history);
+        sectionApps = findViewById(R.id.section_apps);
+        sectionHistory = findViewById(R.id.section_history);
+        containerApps = findViewById(R.id.container_apps);
+        containerHistory = findViewById(R.id.container_history);
+        btnPullIcons = findViewById(R.id.btn_pull_icons);
+        tvRegionValue = findViewById(R.id.tv_region_value);
+    }
+
+    private void setupInsets() {
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            view.setPadding(0, bars.top, 0, bars.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        scroll.requestApplyInsets();
+    }
+
+    private void selectTab(boolean apps) {
+        showAppsTab = apps;
+        sectionApps.setVisibility(apps ? View.VISIBLE : View.GONE);
+        sectionHistory.setVisibility(apps ? View.GONE : View.VISIBLE);
+        tabApps.setBackgroundResource(apps ? R.drawable.bg_segment_selected : 0);
+        tabHistory.setBackgroundResource(apps ? 0 : R.drawable.bg_segment_selected);
+        tabApps.setTextColor(getColor(apps ? R.color.text_primary : R.color.text_secondary));
+        tabHistory.setTextColor(getColor(apps ? R.color.text_secondary : R.color.text_primary));
+    }
+
+    private void loadData() {
+        loadConfig();
+        loadHistory();
+        updateHero();
+        renderApps();
+        renderHistory();
+    }
+
+    // ------------------------------------------------------------------ data
+
+    private void loadConfig() {
+        disabledApps.clear();
+        appStoreRegion = BridgeContract.DEFAULT_REGION;
+        try {
+            ContentResolver resolver = getContentResolver();
+            try (Cursor cursor = resolver.query(BridgeContract.URI_CONFIG, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int index = cursor.getColumnIndex(BridgeContract.COL_JSON);
+                    if (index >= 0) {
+                        String json = cursor.getString(index);
+                        parseConfig(json);
+                    }
+                }
+            }
+            updateRegionLabel();
+        } catch (Throwable error) {
+            Log.w(TAG, "loadConfig failed", error);
+        }
+    }
+
+    private void parseConfig(String json) {
+        if (TextUtils.isEmpty(json)) return;
+        try {
+            JSONObject root = new JSONObject(json);
+            appStoreRegion = IconStore.normalizeRegion(
+                    root.optString(BridgeContract.KEY_REGION, BridgeContract.DEFAULT_REGION));
+            JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
+            if (apps == null) return;
+            Iterator<String> keys = apps.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (!apps.optBoolean(key, true)) {
+                    disabledApps.add(key);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void saveConfig() {
+        try {
+            JSONObject apps = new JSONObject();
+            for (String appId : disabledApps) {
+                apps.put(appId, false);
+            }
+            JSONObject root = new JSONObject();
+            root.put(BridgeContract.KEY_APPS, apps);
+            root.put(BridgeContract.KEY_REGION, appStoreRegion);
+            ContentValues values = new ContentValues();
+            values.put(BridgeContract.COL_JSON, root.toString());
+            getContentResolver().update(BridgeContract.URI_CONFIG, values, null, null);
+        } catch (Throwable error) {
+            Toast.makeText(this, "保存开关失败：" + error, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void loadHistory() {
+        history.clear();
+        String[] columns = new String[]{
+                BridgeContract.COL_TIME, BridgeContract.COL_APP_ID, BridgeContract.COL_TITLE,
+                BridgeContract.COL_MESSAGE, BridgeContract.COL_DEVICE,
+                BridgeContract.COL_UID, BridgeContract.COL_STATUS
+        };
+        try (Cursor cursor = getContentResolver().query(
+                BridgeContract.URI_HISTORY, columns, null, null, null)) {
+            if (cursor != null) {
+                int idxTime = cursor.getColumnIndex(BridgeContract.COL_TIME);
+                int idxApp = cursor.getColumnIndex(BridgeContract.COL_APP_ID);
+                int idxTitle = cursor.getColumnIndex(BridgeContract.COL_TITLE);
+                int idxMessage = cursor.getColumnIndex(BridgeContract.COL_MESSAGE);
+                int idxDevice = cursor.getColumnIndex(BridgeContract.COL_DEVICE);
+                int idxUid = cursor.getColumnIndex(BridgeContract.COL_UID);
+                int idxStatus = cursor.getColumnIndex(BridgeContract.COL_STATUS);
+                while (cursor.moveToNext()) {
+                    HistoryItem item = new HistoryItem();
+                    item.time = cursor.getLong(idxTime);
+                    item.appId = cursor.getString(idxApp);
+                    item.title = cursor.getString(idxTitle) == null ? "" : cursor.getString(idxTitle);
+                    item.message = cursor.getString(idxMessage) == null ? "" : cursor.getString(idxMessage);
+                    item.device = cursor.getString(idxDevice) == null ? "" : cursor.getString(idxDevice);
+                    item.uid = cursor.getInt(idxUid);
+                    item.status = cursor.getInt(idxStatus);
+                    if (!TextUtils.isEmpty(item.appId)) history.add(item);
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "loadHistory failed", error);
+        }
+    }
+
+    private void updateHero() {
+        String device = "";
+        for (HistoryItem item : history) {
+            if (!TextUtils.isEmpty(item.device)) {
+                device = item.device;
+                break;
+            }
+        }
+        if (TextUtils.isEmpty(device)) {
+            tvHeroDevice.setText("等待 iPhone 通知");
+            tvHeroStatus.setText("iPhone → 小米 · 全应用同步已开启");
+        } else {
+            tvHeroDevice.setText(device);
+            tvHeroStatus.setText("iPhone → 小米 · 正在同步通知");
         }
 
-        return "MiLink Bridge\n\n"
-                + "版本：" + BuildConfig.VERSION_NAME + "（" + BuildConfig.VERSION_CODE + "）\n"
-                + "作用域：com.milink.service\n"
-                + "注入进程：com.milink.service.persistent / com.milink.crossdeviceservice\n"
-                + "本机小米互联服务：" + milinkVersion + "\n\n"
-                + "功能\n"
-                + "• iPhone → 小米：放行全部应用通知（解除类别过滤与 4 应用订阅名单）\n"
-                + "• 应用图标同步：优先使用小米本机已安装应用的图标；未安装的应用按 iOS 包名\n"
-                + "  从 App Store 查询并缓存官方图标；首次遇到时临时显示文字徽标\n"
-                + "• 小米 → iPhone：仅放行 iPhone 目标的客户端限制（云端订阅校验仍会拒绝名单外包名）\n\n"
-                + "启用步骤\n"
-                + "1. 在 LSPosed 管理器中启用 MiLink Bridge（作用域自动包含 com.milink.service）\n"
-                + "2. 重启 com.milink.service（或重启设备）；必要时开关一次蓝牙触发通知重推\n"
-                + "3. 电脑执行：adb logcat -s MiLinkBridge\n"
-                + "4. 在 iPhone 上触发任意应用通知，查看 IN-* 与 [icon] 日志\n\n"
-                + "日志字段\n"
-                + "  [IN-valid]      iPhone 通知类别/事件校验结果\n"
-                + "  [IN-subscribed] iOS 应用订阅名单校验结果\n"
-                + "  [icon]          图标解析结果（本地包名 / appstore / badge）\n"
-                + "  OUT-*           小米 → iPhone 方向的观测日志\n";
+        long todayStart = startOfToday();
+        int todaySynced = 0;
+        int blocked = 0;
+        Set<String> apps = new HashSet<>();
+        for (HistoryItem item : history) {
+            apps.add(item.appId);
+            if (item.time >= todayStart && item.status == BridgeContract.STATUS_SYNCED) {
+                todaySynced++;
+            }
+            if (item.status == BridgeContract.STATUS_BLOCKED) blocked++;
+        }
+        tvStatToday.setText(String.valueOf(todaySynced));
+        tvStatApps.setText(String.valueOf(apps.size()));
+        tvStatBlocked.setText(String.valueOf(blocked));
+    }
+
+    private static long startOfToday() {
+        Calendar calendar = Calendar.getInstance();
+        calendar.set(Calendar.HOUR_OF_DAY, 0);
+        calendar.set(Calendar.MINUTE, 0);
+        calendar.set(Calendar.SECOND, 0);
+        calendar.set(Calendar.MILLISECOND, 0);
+        return calendar.getTimeInMillis();
+    }
+
+    private static final class HistoryItem {
+        long time;
+        String appId;
+        String title;
+        String message;
+        String device;
+        int uid;
+        int status;
+    }
+
+    private static final class AppStat {
+        String appId;
+        long lastTime;
+        int synced;
+        int blocked;
+    }
+
+    // ------------------------------------------------------------ icon library
+
+    private void updateRegionLabel() {
+        tvRegionValue.setText(regionName(appStoreRegion) + " ▾");
+    }
+
+    private static String regionName(String code) {
+        String normalized = IconStore.normalizeRegion(code);
+        for (int i = 0; i < REGION_CODES.length; i++) {
+            if (REGION_CODES[i].equals(normalized)) return REGION_NAMES[i];
+        }
+        return normalized.toUpperCase(Locale.ROOT);
+    }
+
+    private void showRegionDialog() {
+        int checked = 0;
+        for (int i = 0; i < REGION_CODES.length; i++) {
+            if (REGION_CODES[i].equals(appStoreRegion)) {
+                checked = i;
+                break;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择 App Store 地区")
+                .setSingleChoiceItems(REGION_NAMES, checked, (dialog, which) -> {
+                    appStoreRegion = REGION_CODES[which];
+                    saveConfig();
+                    updateRegionLabel();
+                    dialog.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void startPullIcons() {
+        if (pullingIcons) return;
+        Set<String> appIds = new LinkedHashSet<>();
+        for (HistoryItem item : history) {
+            if (!TextUtils.isEmpty(item.appId)) appIds.add(item.appId);
+        }
+        if (appIds.isEmpty()) {
+            Toast.makeText(this, "还没有可拉取的应用，请先接收 iPhone 通知", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pullingIcons = true;
+        final String region = appStoreRegion;
+        final List<String> ids = new ArrayList<>(appIds);
+        final int total = ids.size();
+        btnPullIcons.setEnabled(false);
+        btnPullIcons.setText("正在拉取… 0/" + total);
+        final int[] progress = {0};
+        iconIo.execute(() -> {
+            int success = 0;
+            int failed = 0;
+            for (String appId : ids) {
+                try {
+                    IconStore.fetchIconNow(getApplicationContext(), appId, region);
+                    success++;
+                } catch (Throwable error) {
+                    failed++;
+                    Log.w(TAG, "pull icon failed: " + appId + " (" + region + ")", error);
+                }
+                final int done = progress[0] + 1;
+                progress[0] = done;
+                final int okFinal = success;
+                final int failFinal = failed;
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    btnPullIcons.setText("正在拉取… " + done + "/" + total);
+                });
+            }
+            final int okFinal = success;
+            final int failFinal = failed;
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                pullingIcons = false;
+                btnPullIcons.setEnabled(true);
+                btnPullIcons.setText("拉取图标资源");
+                Toast.makeText(MainActivity.this,
+                        "图标拉取完成：" + regionName(region) + " 成功 " + okFinal + "，失败 " + failFinal,
+                        Toast.LENGTH_LONG).show();
+                reloadRequested.clear();
+                loadData();
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ apps
+
+    private void renderApps() {
+        containerApps.removeAllViews();
+        // History is ordered newest first, so insertion order is "most recent app first".
+        Map<String, AppStat> stats = new LinkedHashMap<>();
+        for (HistoryItem item : history) {
+            AppStat stat = stats.get(item.appId);
+            if (stat == null) {
+                stat = new AppStat();
+                stat.appId = item.appId;
+                stat.lastTime = item.time;
+                stats.put(item.appId, stat);
+            }
+            if (item.status == BridgeContract.STATUS_SYNCED) stat.synced++;
+            else stat.blocked++;
+        }
+        if (stats.isEmpty()) {
+            addEmptyView(containerApps,
+                    "还没有来自 iPhone 的通知\n在 iPhone 上触发任意应用通知后，这里会出现对应的应用开关");
+            return;
+        }
+
+        LayoutInflater inflater = LayoutInflater.from(this);
+        boolean first = true;
+        for (AppStat stat : stats.values()) {
+            if (!first) addDivider(inflater, containerApps);
+            first = false;
+            View row = inflater.inflate(R.layout.item_app_row, containerApps, false);
+            ImageView icon = row.findViewById(R.id.row_icon);
+            TextView name = row.findViewById(R.id.row_name);
+            TextView sub = row.findViewById(R.id.row_sub);
+            HyperSwitch toggle = row.findViewById(R.id.row_switch);
+
+            boolean enabled = !disabledApps.contains(stat.appId);
+            name.setText(resolveAppLabel(stat.appId));
+            icon.setImageBitmap(resolveAppIcon(stat.appId));
+            sub.setText(enabled
+                    ? "已同步 " + stat.synced + " 条"
+                    + (stat.blocked > 0 ? " · 已拦截 " + stat.blocked + " 条" : "")
+                    : "已暂停同步 · 已拦截 " + stat.blocked + " 条");
+
+            toggle.setOnCheckedChangeListener(null);
+            toggle.setChecked(enabled);
+            toggle.setOnCheckedChangeListener((button, checked) -> {
+                if (checked) disabledApps.remove(stat.appId);
+                else disabledApps.add(stat.appId);
+                saveConfig();
+                String label = resolveAppLabel(stat.appId);
+                sub.setText(checked
+                        ? "已同步 " + stat.synced + " 条"
+                        + (stat.blocked > 0 ? " · 已拦截 " + stat.blocked + " 条" : "")
+                        : "已暂停同步 · 已拦截 " + stat.blocked + " 条");
+                Toast.makeText(this,
+                        checked ? "已开启「" + label + "」的通知同步"
+                                : "已关闭「" + label + "」的通知同步",
+                        Toast.LENGTH_SHORT).show();
+            });
+            containerApps.addView(row);
+        }
+    }
+
+    // --------------------------------------------------------------- history
+
+    private void renderHistory() {
+        containerHistory.removeAllViews();
+        if (history.isEmpty()) {
+            addEmptyView(containerHistory,
+                    "暂时没有通知记录\n收到 iPhone 通知后会自动记录在这里，最多保留最近 300 条");
+            return;
+        }
+        LayoutInflater inflater = LayoutInflater.from(this);
+        int limit = Math.min(history.size(), 100);
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) addDivider(inflater, containerHistory);
+            HistoryItem item = history.get(i);
+            View row = inflater.inflate(R.layout.item_history_row, containerHistory, false);
+            ImageView icon = row.findViewById(R.id.hist_icon);
+            TextView appName = row.findViewById(R.id.hist_app_name);
+            TextView badge = row.findViewById(R.id.hist_badge);
+            TextView time = row.findViewById(R.id.hist_time);
+            TextView title = row.findViewById(R.id.hist_title);
+            TextView message = row.findViewById(R.id.hist_message);
+
+            appName.setText(resolveAppLabel(item.appId));
+            icon.setImageBitmap(resolveAppIcon(item.appId));
+            time.setText(formatTime(item.time));
+            badge.setVisibility(item.status == BridgeContract.STATUS_BLOCKED
+                    ? View.VISIBLE : View.GONE);
+            if (!TextUtils.isEmpty(item.title)) {
+                title.setVisibility(View.VISIBLE);
+                title.setText(item.title);
+            } else {
+                title.setVisibility(View.GONE);
+            }
+            if (!TextUtils.isEmpty(item.message)) {
+                message.setVisibility(View.VISIBLE);
+                message.setText(item.message);
+            } else {
+                message.setVisibility(View.GONE);
+            }
+            containerHistory.addView(row);
+        }
+    }
+
+    private void confirmClearHistory() {
+        new AlertDialog.Builder(this)
+                .setTitle("清空通知历史？")
+                .setMessage("将删除全部已记录的 iPhone 通知，应用开关不受影响。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空", (dialog, which) -> {
+                    try {
+                        getContentResolver().delete(BridgeContract.URI_HISTORY, null, null);
+                        history.clear();
+                        loadData();
+                    } catch (Throwable ignored) {
+                    }
+                })
+                .show();
+    }
+
+    private static String formatTime(long time) {
+        Calendar now = Calendar.getInstance();
+        Calendar target = Calendar.getInstance();
+        target.setTimeInMillis(time);
+        String pattern;
+        if (now.get(Calendar.YEAR) != target.get(Calendar.YEAR)) {
+            pattern = "yyyy年M月d日 HH:mm";
+        } else if (now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)) {
+            pattern = "HH:mm";
+        } else if (now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR) == 1) {
+            pattern = "'昨天' HH:mm";
+        } else {
+            pattern = "M月d日 HH:mm";
+        }
+        return new SimpleDateFormat(pattern, Locale.getDefault()).format(new Date(time));
+    }
+
+    // ------------------------------------------------------------ ui helpers
+
+    private void addEmptyView(LinearLayout container, String text) {
+        TextView empty = new TextView(this);
+        empty.setText(text);
+        empty.setTextColor(getColor(R.color.text_secondary));
+        empty.setTextSize(13.5f);
+        empty.setGravity(android.view.Gravity.CENTER);
+        empty.setLineSpacing(0, 1.35f);
+        int pad = dp(30);
+        empty.setPadding(pad, pad, pad, pad);
+        container.addView(empty);
+    }
+
+    private void addDivider(LayoutInflater inflater, LinearLayout container) {
+        container.addView(inflater.inflate(R.layout.item_divider, container, false));
+    }
+
+    private int dp(int value) {
+        return Math.round(getResources().getDisplayMetrics().density * value);
+    }
+
+    // ------------------------------------------------------------- icons/names
+
+    private String resolveAppLabel(String appId) {
+        String pkg = AppIconResolver.resolvePackage(this, appId);
+        if (pkg != null) {
+            try {
+                CharSequence label = getPackageManager()
+                        .getApplicationLabel(getPackageManager().getApplicationInfo(pkg, 0));
+                if (!TextUtils.isEmpty(label)) return label.toString();
+            } catch (Throwable ignored) {
+            }
+        }
+        return AppIconResolver.displayName(appId);
+    }
+
+    private android.graphics.Bitmap resolveAppIcon(String appId) {
+        String pkg = AppIconResolver.resolvePackage(this, appId);
+        if (pkg != null) {
+            android.graphics.Bitmap local = AppIconResolver.loadIcon(this, pkg);
+            if (local != null) return local;
+        }
+        android.graphics.Bitmap remote = IconStore.cachedOrFetch(this, appId, appStoreRegion);
+        if (remote != null) return remote;
+        // First encounter: badge immediately, reload once the App Store icon is cached.
+        if (reloadRequested.add(appId) && !reloadScheduled) {
+            reloadScheduled = true;
+            handler.postDelayed(() -> {
+                reloadScheduled = false;
+                loadData();
+            }, 2500);
+        }
+        return AppIconResolver.fallbackBadge(appId);
     }
 }

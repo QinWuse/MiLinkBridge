@@ -1,4 +1,4 @@
-package com.qinwuse.milinkbridge.xposed;
+package com.qinwuse.milinkbridge.icon;
 
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -23,7 +23,7 @@ import java.util.Map;
  * from the app's display name instead of falling back to MiLink's generic
  * placeholder.
  */
-final class AppIconResolver {
+public final class AppIconResolver {
     private static final String TAG = "MiLinkBridge";
     private static final int ICON_SIZE = 192;
 
@@ -161,7 +161,7 @@ final class AppIconResolver {
     }
 
     /** Returns the installed Android package for an iOS bundle id, or null when none matches. */
-    static String resolvePackage(Context context, String iosBundleId) {
+    public static String resolvePackage(Context context, String iosBundleId) {
         if (iosBundleId == null || iosBundleId.isEmpty()) return null;
         String lower = iosBundleId.toLowerCase(Locale.ROOT);
 
@@ -218,7 +218,7 @@ final class AppIconResolver {
     }
 
     /** Loads the launcher icon of an installed Android package as a square bitmap. */
-    static Bitmap loadIcon(Context context, String pkg) {
+    public static Bitmap loadIcon(Context context, String pkg) {
         if (pkg == null) return null;
         synchronized (ICON_CACHE) {
             Bitmap cached = ICON_CACHE.get(pkg);
@@ -242,7 +242,7 @@ final class AppIconResolver {
     }
 
     /** Display name for an iOS bundle id, derived from the bundle id when unknown. */
-    static String displayName(String iosBundleId) {
+    public static String displayName(String iosBundleId) {
         if (iosBundleId == null) return "?";
         String lower = iosBundleId.toLowerCase(Locale.ROOT);
         String name = DISPLAY_NAMES.get(lower);
@@ -253,7 +253,7 @@ final class AppIconResolver {
     }
 
     /** Builds a colored lettermark badge for apps that are not installed on the Xiaomi phone. */
-    static Bitmap fallbackBadge(String iosBundleId) {
+    public static Bitmap fallbackBadge(String iosBundleId) {
         String key = "badge:" + (iosBundleId == null ? "?" : iosBundleId.toLowerCase(Locale.ROOT));
         synchronized (ICON_CACHE) {
             Bitmap cached = ICON_CACHE.get(key);

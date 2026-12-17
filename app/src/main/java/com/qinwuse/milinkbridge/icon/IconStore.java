@@ -1,4 +1,4 @@
-package com.qinwuse.milinkbridge.xposed;
+package com.qinwuse.milinkbridge.icon;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -33,7 +33,7 @@ import java.util.concurrent.Executors;
  * thread; the first notification for an unknown app still renders the local
  * lettermark badge and later notifications pick up the downloaded icon.
  */
-final class IconStore {
+public final class IconStore {
     private static final String TAG = "MiLinkBridge";
     private static final String DIR_NAME = "mb_icons";
     private static final int MAX_ICON_BYTES = 4 * 1024 * 1024;
@@ -53,33 +53,64 @@ final class IconStore {
     private IconStore() {
     }
 
-    /** Returns the cached App Store icon, or null and kicks off a background download. */
-    static Bitmap cachedOrFetch(Context context, String appId) {
-        Bitmap cached = readCache(context, appId);
+    /** Normalizes an App Store country code; defaults to cn. */
+    public static String normalizeRegion(String region) {
+        if (region == null) return "cn";
+        String trimmed = region.trim().toLowerCase(java.util.Locale.ROOT);
+        if (trimmed.length() != 2 || !trimmed.matches("[a-z]{2}")) return "cn";
+        return trimmed;
+    }
+
+    /** Returns the cached App Store icon for this region, or null and kicks off a download. */
+    public static Bitmap cachedOrFetch(Context context, String appId, String region) {
+        String selected = normalizeRegion(region);
+        Bitmap cached = readCache(context, appId, selected);
         if (cached != null) return cached;
-        schedule(context, appId);
+        schedule(context, appId, selected);
         return null;
     }
 
-    private static File cacheFile(Context context, String appId) {
+    /**
+     * Synchronously downloads the official icon for the given region, replacing any
+     * cached copy. Intended to be called from a background thread (manual pull button).
+     */
+    public static Bitmap fetchIconNow(Context context, String appId, String region) throws Exception {
+        String selected = normalizeRegion(region);
+        String key = appId + "|" + selected;
+        FAILED.remove(key);
+        synchronized (MEMORY) {
+            MEMORY.remove(key);
+        }
+        File existing = cacheFile(context, appId, selected);
+        if (existing.exists() && !existing.delete()) {
+            // Overwrite below anyway; a failed delete only means we reuse the same path.
+        }
+        fetch(context.getApplicationContext(), appId, selected);
+        Bitmap result = readCache(context, appId, selected);
+        if (result == null) throw new IllegalStateException("icon cache missing after fetch");
+        return result;
+    }
+
+    private static File cacheFile(Context context, String appId, String region) {
         String safe = appId.replaceAll("[^A-Za-z0-9._-]", "_");
         if (safe.length() > 90) safe = safe.substring(0, 90);
         File dir = new File(context.getCacheDir(), DIR_NAME);
-        return new File(dir, safe + ".img");
+        return new File(dir, safe + "." + region + ".img");
     }
 
-    private static Bitmap readCache(Context context, String appId) {
+    private static Bitmap readCache(Context context, String appId, String region) {
+        String key = appId + "|" + region;
         synchronized (MEMORY) {
-            Bitmap hit = MEMORY.get(appId);
+            Bitmap hit = MEMORY.get(key);
             if (hit != null) return hit;
         }
         try {
-            File file = cacheFile(context, appId);
+            File file = cacheFile(context, appId, region);
             if (!file.isFile() || file.length() == 0) return null;
             Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
             if (bitmap == null) return null;
             synchronized (MEMORY) {
-                MEMORY.put(appId, bitmap);
+                MEMORY.put(key, bitmap);
             }
             return bitmap;
         } catch (Throwable error) {
@@ -88,34 +119,31 @@ final class IconStore {
         }
     }
 
-    private static void schedule(Context context, String appId) {
+    private static void schedule(Context context, String appId, String region) {
         if (appId == null || appId.isEmpty()) return;
-        if (FAILED.contains(appId)) return;
-        if (!IN_FLIGHT.add(appId)) return;
+        String key = appId + "|" + region;
+        if (FAILED.contains(key)) return;
+        if (!IN_FLIGHT.add(key)) return;
         Context appContext = context.getApplicationContext();
         POOL.execute(() -> {
             try {
-                fetch(appContext, appId);
-                Log.i(TAG, "[icon] fetched " + appId + " from App Store");
+                fetch(appContext, appId, region);
+                Log.i(TAG, "[icon] fetched " + appId + " (" + region + ") from App Store");
             } catch (Throwable error) {
-                FAILED.add(appId);
-                Log.w(TAG, "[icon] fetch failed for " + appId + ": " + error);
+                FAILED.add(key);
+                Log.w(TAG, "[icon] fetch failed for " + appId + " (" + region + "): " + error);
             } finally {
-                IN_FLIGHT.remove(appId);
+                IN_FLIGHT.remove(key);
             }
         });
     }
 
-    private static void fetch(Context context, String appId) throws Exception {
+    private static void fetch(Context context, String appId, String region) throws Exception {
         String encoded = java.net.URLEncoder.encode(appId, StandardCharsets.UTF_8.name());
-        String json = getText("https://itunes.apple.com/lookup?bundleId=" + encoded + "&country=cn");
+        String json = getText("https://itunes.apple.com/lookup?bundleId=" + encoded + "&country=" + region);
         String iconUrl = parseArtworkUrl(json);
         if (iconUrl == null) {
-            json = getText("https://itunes.apple.com/lookup?bundleId=" + encoded);
-            iconUrl = parseArtworkUrl(json);
-        }
-        if (iconUrl == null) {
-            throw new IllegalStateException("no lookup result");
+            throw new IllegalStateException("no lookup result in store " + region);
         }
         byte[] icon = getBytes(iconUrl);
         if (icon.length < 200 || icon.length > MAX_ICON_BYTES) {
@@ -125,7 +153,7 @@ final class IconStore {
         if (probe == null) {
             throw new IllegalStateException("icon not decodable");
         }
-        File target = cacheFile(context, appId);
+        File target = cacheFile(context, appId, region);
         File parent = target.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IllegalStateException("cannot create cache dir");
@@ -144,7 +172,7 @@ final class IconStore {
             temp.delete();
         }
         synchronized (MEMORY) {
-            MEMORY.put(appId, probe);
+            MEMORY.put(appId + "|" + region, probe);
         }
     }
 
