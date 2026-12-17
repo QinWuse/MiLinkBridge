@@ -5,6 +5,8 @@ import android.util.Log;
 
 import com.qinwuse.milinkbridge.BuildConfig;
 
+import java.lang.reflect.Method;
+
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 
@@ -24,8 +26,19 @@ import io.github.libxposed.api.XposedModuleInterface;
 public final class BridgeModule extends XposedModule {
     private static final String TAG = "MiLinkBridge";
     private static final String TARGET_PACKAGE = "com.milink.service";
-    private static final String PROCESS_OUT = "com.milink.crossdeviceservice";
-    private static final String PROCESS_IN = "com.milink.service.persistent";
+
+    /**
+     * Process matching is intentionally loose: HyperOS builds from different
+     * devices/versions use slightly different process names for the two MiLink
+     * pipelines, so we match on stable substrings instead of exact names.
+     */
+    private static boolean isIncomingProcess(String process) {
+        return process != null && (process.endsWith(":persistent") || process.contains("persistent"));
+    }
+
+    private static boolean isOutgoingProcess(String process) {
+        return process != null && (process.contains("crossdevice") || process.contains("connectivity"));
+    }
 
     @Override
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
@@ -34,8 +47,8 @@ public final class BridgeModule extends XposedModule {
             if (!TARGET_PACKAGE.equals(param.getPackageName())) return;
 
             String process = Application.getProcessName();
-            boolean out = PROCESS_OUT.equals(process);
-            boolean in = PROCESS_IN.equals(process);
+            boolean out = isOutgoingProcess(process);
+            boolean in = isIncomingProcess(process);
             if (!out && !in) {
                 Log.i(TAG, "module loaded (idle): process=" + process);
                 return;
@@ -59,9 +72,44 @@ public final class BridgeModule extends XposedModule {
                     + " (process=" + process + ")");
             moduleLog(Log.INFO, "hooks installed: " + installed + "/" + expected
                     + " in " + process);
+
+            String miLinkVersion = "unknown";
+            android.content.Context ctx = currentApplication();
+            try {
+                if (ctx != null) {
+                    miLinkVersion = ctx.getPackageManager()
+                            .getPackageInfo(TARGET_PACKAGE, 0).versionName;
+                }
+            } catch (Throwable ignored) {
+            }
+            BridgeClient.configure(installed + "/" + expected, miLinkVersion);
+            if (ctx != null) {
+                BridgeClient.ensureHeartbeat(ctx);
+            } else {
+                // Application may not be initialized yet at module-load time.
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    try {
+                        BridgeClient.ensureHeartbeat(currentApplication());
+                    } catch (Throwable ignored) {
+                    }
+                }, 1500);
+            }
         } catch (Throwable error) {
             Log.e(TAG, "onPackageLoaded failed", error);
             moduleLog(Log.ERROR, "onPackageLoaded failed: " + error, error);
+        }
+    }
+
+    /** Reflectively obtains the host Application context (no public API for it). */
+    private static android.content.Context currentApplication() {
+        try {
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Method method = activityThread.getMethod("currentApplication");
+            Object app = method.invoke(null);
+            return app instanceof android.content.Context ? (android.content.Context) app : null;
+        } catch (Throwable error) {
+            Log.w(TAG, "currentApplication failed: " + error);
+            return null;
         }
     }
 

@@ -3,6 +3,10 @@ package com.qinwuse.milinkbridge.icon;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -153,6 +157,15 @@ public final class IconStore {
         if (probe == null) {
             throw new IllegalStateException("icon not decodable");
         }
+        Bitmap rounded = roundCorners(probe, 0.22f);
+        if (rounded != null && rounded != probe) {
+            Log.i(TAG, "[icon] rounded " + appId
+                    + " corner-before=" + Integer.toHexString(probe.getPixel(2, 2))
+                    + " corner-after=" + Integer.toHexString(rounded.getPixel(2, 2)));
+            if (!probe.isRecycled()) probe.recycle();
+            probe = rounded;
+        }
+        byte[] encodedIcon = encodePng(probe);
         File target = cacheFile(context, appId, region);
         File parent = target.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
@@ -160,12 +173,12 @@ public final class IconStore {
         }
         File temp = new File(parent, target.getName() + ".tmp");
         try (FileOutputStream out = new FileOutputStream(temp)) {
-            out.write(icon);
+            out.write(encodedIcon);
             out.flush();
         }
         if (!temp.renameTo(target)) {
             try (FileOutputStream out = new FileOutputStream(target)) {
-                out.write(icon);
+                out.write(encodedIcon);
                 out.flush();
             }
             //noinspection ResultOfMethodCallIgnored
@@ -174,6 +187,13 @@ public final class IconStore {
         synchronized (MEMORY) {
             MEMORY.put(appId + "|" + region, probe);
         }
+    }
+
+    /** Compresses a bitmap to PNG bytes (preserving the alpha channel). */
+    private static byte[] encodePng(Bitmap bitmap) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        return out.toByteArray();
     }
 
     private static String parseArtworkUrl(String json) throws Exception {
@@ -224,6 +244,34 @@ public final class IconStore {
             }
         } finally {
             if (connection != null) connection.disconnect();
+        }
+    }
+
+    /** Draws the icon inside a squircle mask so it matches launcher rounding. */
+    private static Bitmap roundCorners(Bitmap source, float radiusFactor) {
+        if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) return null;
+        int w = source.getWidth();
+        int h = source.getHeight();
+        int size = Math.min(w, h);
+        try {
+            Bitmap output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(output);
+            Rect src = new Rect((w - size) / 2, (h - size) / 2, (w + size) / 2, (h + size) / 2);
+            Rect dst = new Rect(0, 0, size, size);
+            canvas.save();
+            android.graphics.Path clip = new android.graphics.Path();
+            RectF rect = new RectF(0, 0, size, size);
+            float radius = size * radiusFactor;
+            clip.addRoundRect(rect, radius, radius, android.graphics.Path.Direction.CW);
+            canvas.clipPath(clip);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setFilterBitmap(true);
+            canvas.drawBitmap(source, src, dst, paint);
+            canvas.restore();
+            return output;
+        } catch (Throwable error) {
+            Log.w(TAG, "[icon] roundCorners failed: " + error);
+            return source;
         }
     }
 }

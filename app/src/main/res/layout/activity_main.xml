@@ -57,6 +57,21 @@
                 </LinearLayout>
 
                 <TextView
+                    android:id="@+id/btn_theme"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_card"
+                    android:paddingStart="14dp"
+                    android:paddingTop="7dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="7dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="外观"
+                    android:textColor="@color/mi_blue"
+                    android:textSize="13sp" />
+
+                <TextView
                     android:id="@+id/btn_refresh"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -71,10 +86,12 @@
                     android:textSize="13sp" />
             </LinearLayout>
 
-            <!-- Hero card -->
+            <!-- Hero card (status + device + stats merged) -->
             <LinearLayout
+                android:id="@+id/hero_card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
                 android:background="@drawable/bg_hero"
                 android:orientation="vertical"
                 android:padding="22dp">
@@ -98,25 +115,42 @@
                         android:layout_weight="1"
                         android:orientation="vertical">
 
-                        <TextView
-                            android:id="@+id/tv_hero_device"
-                            android:layout_width="wrap_content"
+                        <LinearLayout
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:fontFamily="sans-serif-medium"
-                            android:maxLines="1"
-                            android:text="等待 iPhone 通知"
-                            android:textColor="@color/white"
-                            android:textSize="17sp" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <View
+                                android:id="@+id/status_dot"
+                                android:layout_width="9dp"
+                                android:layout_height="9dp"
+                                android:layout_marginEnd="7dp"
+                                android:background="@drawable/bg_dot_ok" />
+
+                            <TextView
+                                android:id="@+id/tv_status_title"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFamily="sans-serif-medium"
+                                android:maxLines="1"
+                                android:text="正在检测状态…"
+                                android:textColor="@color/white"
+                                android:textSize="16sp" />
+                        </LinearLayout>
 
                         <TextView
-                            android:id="@+id/tv_hero_status"
-                            android:layout_width="wrap_content"
+                            android:id="@+id/tv_status_detail"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="iPhone → 小米 · 全应用同步已开启"
+                            android:layout_marginTop="3dp"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="检查模块是否激活、互联服务是否安装"
                             android:textColor="#D9FFFFFF"
-                            android:textSize="12sp" />
+                            android:textSize="11.5sp" />
                     </LinearLayout>
                 </LinearLayout>
 

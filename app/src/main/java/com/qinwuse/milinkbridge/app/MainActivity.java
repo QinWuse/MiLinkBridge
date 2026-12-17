@@ -4,11 +4,15 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -34,6 +38,7 @@ import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
@@ -54,6 +59,15 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
     private static final String TAG = "MiLinkBridgeUI";
+    private static final String PREFS_NAME = "milinkbridge_ui";
+    private static final String KEY_THEME = "theme_mode";
+    private static final String THEME_SYSTEM = "system";
+    private static final String THEME_LIGHT = "light";
+    private static final String THEME_DARK = "dark";
+    private static final String[] THEME_VALUES = {THEME_SYSTEM, THEME_LIGHT, THEME_DARK};
+    private static final String[] THEME_NAMES = {"跟随系统", "浅色模式", "深色模式"};
+
+    private static final String MI_LINK_PACKAGE = "com.milink.service";
     private static final String[] REGION_CODES = {"cn", "hk", "tw", "us", "jp", "kr", "sg", "gb", "de", "fr"};
     private static final String[] REGION_NAMES = {
             "中国大陆 (CN)", "中国香港 (HK)", "中国台湾 (TW)", "美国 (US)", "日本 (JP)",
@@ -71,8 +85,6 @@ public class MainActivity extends Activity {
 
     private ScrollView scroll;
     private TextView tvVersion;
-    private TextView tvHeroDevice;
-    private TextView tvHeroStatus;
     private TextView tvStatToday;
     private TextView tvStatApps;
     private TextView tvStatBlocked;
@@ -84,6 +96,12 @@ public class MainActivity extends Activity {
     private LinearLayout containerHistory;
     private TextView btnPullIcons;
     private TextView tvRegionValue;
+    private TextView btnTheme;
+    private View heroCard;
+    private View statusDot;
+    private TextView tvStatusTitle;
+    private TextView tvStatusDetail;
+    private String statusDetailFull = "";
 
     private final List<HistoryItem> history = new ArrayList<>();
     private boolean showAppsTab = true;
@@ -97,6 +115,25 @@ public class MainActivity extends Activity {
             loadData();
         }
     };
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        // Use a configuration-context wrapper so values/colors vs values-night/colors
+        // are selected according to the user's choice, independent of the system.
+        Context base = newBase;
+        String mode = base.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_THEME, THEME_SYSTEM);
+        if (!THEME_SYSTEM.equals(mode)) {
+            Configuration config = new Configuration(base.getResources().getConfiguration());
+            int night = THEME_DARK.equals(mode)
+                    ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+            config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | night;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                base = base.createConfigurationContext(config);
+            }
+        }
+        super.attachBaseContext(base);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -115,9 +152,14 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_clear).setOnClickListener(v -> confirmClearHistory());
         btnPullIcons.setOnClickListener(v -> startPullIcons());
         tvRegionValue.setOnClickListener(v -> showRegionDialog());
+        btnTheme.setOnClickListener(v -> showThemeDialog());
+        heroCard.setOnClickListener(v -> showStatusDetail());
         updateRegionLabel();
         selectTab(true);
         loadData();
+        Log.i(TAG, "theme=" + prefs().getString(KEY_THEME, THEME_SYSTEM)
+                + " night=" + isNightMode()
+                + " prefsLightResource=" + getColor(R.color.bg_page));
     }
 
     @Override
@@ -140,15 +182,43 @@ public class MainActivity extends Activity {
         Window window = getWindow();
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
-        window.getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        boolean night = isNightMode();
+        int flags = 0;
+        if (!night) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        window.getDecorView().setSystemUiVisibility(flags);
+    }
+
+    private boolean isNightMode() {
+        int uiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return uiMode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    private void showThemeDialog() {
+        String current = prefs().getString(KEY_THEME, THEME_SYSTEM);
+        int checked = Arrays.asList(THEME_VALUES).indexOf(current);
+        if (checked < 0) checked = 0;
+        new AlertDialog.Builder(this)
+                .setTitle("外观模式")
+                .setSingleChoiceItems(THEME_NAMES, checked, (dialog, which) -> {
+                    String chosen = THEME_VALUES[which];
+                    prefs().edit().putString(KEY_THEME, chosen).commit();
+                    dialog.dismiss();
+                    Toast.makeText(this, "已切换：" + THEME_NAMES[which], Toast.LENGTH_SHORT).show();
+                    handler.postDelayed(this::recreate, 300);
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void bindViews() {
         scroll = findViewById(R.id.scroll);
         tvVersion = findViewById(R.id.tv_version);
-        tvHeroDevice = findViewById(R.id.tv_hero_device);
-        tvHeroStatus = findViewById(R.id.tv_hero_status);
         tvStatToday = findViewById(R.id.tv_stat_today);
         tvStatApps = findViewById(R.id.tv_stat_apps);
         tvStatBlocked = findViewById(R.id.tv_stat_blocked);
@@ -160,6 +230,11 @@ public class MainActivity extends Activity {
         containerHistory = findViewById(R.id.container_history);
         btnPullIcons = findViewById(R.id.btn_pull_icons);
         tvRegionValue = findViewById(R.id.tv_region_value);
+        btnTheme = findViewById(R.id.btn_theme);
+        heroCard = findViewById(R.id.hero_card);
+        statusDot = findViewById(R.id.status_dot);
+        tvStatusTitle = findViewById(R.id.tv_status_title);
+        tvStatusDetail = findViewById(R.id.tv_status_detail);
     }
 
     private void setupInsets() {
@@ -184,6 +259,7 @@ public class MainActivity extends Activity {
     private void loadData() {
         loadConfig();
         loadHistory();
+        updateStatus();
         updateHero();
         renderApps();
         renderHistory();
@@ -281,22 +357,119 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void updateHero() {
-        String device = "";
-        for (HistoryItem item : history) {
-            if (!TextUtils.isEmpty(item.device)) {
-                device = item.device;
-                break;
+    // ------------------------------------------------------------------ status
+
+    /** Reads the key/value status rows published by the hook process. */
+    private android.util.ArrayMap<String, String> readStatus() {
+        android.util.ArrayMap<String, String> map = new android.util.ArrayMap<>();
+        try (Cursor cursor = getContentResolver().query(
+                BridgeContract.URI_STATUS, null, null, null, null)) {
+            if (cursor != null) {
+                int k = cursor.getColumnIndex(BridgeContract.COL_KEY);
+                int v = cursor.getColumnIndex(BridgeContract.COL_VALUE);
+                if (k >= 0 && v >= 0) {
+                    while (cursor.moveToNext()) {
+                        String key = cursor.getString(k);
+                        if (key != null) map.put(key, cursor.getString(v));
+                    }
+                }
             }
+        } catch (Throwable error) {
+            Log.w(TAG, "readStatus failed", error);
         }
-        if (TextUtils.isEmpty(device)) {
-            tvHeroDevice.setText("等待 iPhone 通知");
-            tvHeroStatus.setText("iPhone → 小米 · 全应用同步已开启");
+        return map;
+    }
+
+    private static long parseLong(String value) {
+        if (value == null || value.isEmpty()) return -1;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** Detects module activation, service installation and iPhone connection. */
+    private void updateStatus() {
+        String title;
+        String detail;
+        int dotRes;
+
+        boolean installed = isMiLinkInstalled();
+        android.util.ArrayMap<String, String> status = readStatus();
+        long heartbeat = parseLong(status.get(BridgeContract.STATUS_HEARTBEAT));
+        String hooks = status.get(BridgeContract.STATUS_HOOKS);
+        long lastNotif = parseLong(status.get(BridgeContract.STATUS_LAST_NOTIFICATION));
+        String lastDevice = status.get(BridgeContract.STATUS_LAST_DEVICE);
+        long now = System.currentTimeMillis();
+
+        if (!installed) {
+            title = "未检测到小米互联服务";
+            detail = "本机未安装「小米互联服务」，无法同步通知。该模块仅适用于小米 / 红米 HyperOS 设备。";
+            dotRes = R.drawable.bg_dot_error;
+        } else if (heartbeat < 0 || now - heartbeat > BridgeContract.HEARTBEAT_FRESH_MS) {
+            title = "模块未激活";
+            detail = "请在 LSPosed 中启用 MiLink Bridge、勾选「小米互联服务」作用域，然后重启互联服务或手机。";
+            dotRes = R.drawable.bg_dot_error;
+        } else if (lastNotif > 0 && now - lastNotif <= BridgeContract.DEVICE_CONNECTED_MS
+                && !TextUtils.isEmpty(lastDevice)) {
+            title = "已连接 · " + lastDevice;
+            detail = "模块运行中，iPhone 通知正在同步（" + friendlyAge(now - lastNotif) + "前更新）";
+            dotRes = R.drawable.bg_dot_ok;
         } else {
-            tvHeroDevice.setText(device);
-            tvHeroStatus.setText("iPhone → 小米 · 正在同步通知");
+            title = "模块已激活 · 等待 iPhone 通知";
+            detail = "模块运行中，但未检测到近期通知。请确认两台手机靠近、蓝牙已开启，且在 iPhone 上触发一条通知。";
+            dotRes = R.drawable.bg_dot_warn;
         }
 
+        String uiVersion = miLinkVersion();
+        if (hooks != null && !hooks.isEmpty() && heartbeat >= 0
+                && now - heartbeat <= BridgeContract.HEARTBEAT_FRESH_MS) {
+            detail = detail + "\nHook 装载 " + hooks
+                    + (uiVersion != null ? " · 互联服务 " + uiVersion : "");
+        }
+
+        tvStatusTitle.setText(title);
+        tvStatusDetail.setText(detail);
+        statusDot.setBackgroundResource(dotRes);
+        statusDetailFull = title + "\n\n" + detail;
+    }
+
+    /** Shows the full status explanation when the hero card is tapped. */
+    private void showStatusDetail() {
+        new AlertDialog.Builder(this)
+                .setTitle("运行状态")
+                .setMessage(statusDetailFull.isEmpty() ? "正在检测状态…" : statusDetailFull)
+                .setPositiveButton("知道了", null)
+                .setNeutralButton("重新检测", (dialog, which) -> {
+                    loadData();
+                    Toast.makeText(this, "已重新检测状态", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private String friendlyAge(long millis) {
+        long minutes = millis / 60_000L;
+        if (minutes < 1) return "刚刚";
+        if (minutes < 60) return minutes + " 分钟";
+        long hours = minutes / 60;
+        return hours + " 小时";
+    }
+
+    private boolean isMiLinkInstalled() {
+        return miLinkVersion() != null;
+    }
+
+    /** Reads the MiLink version from the UI process (has <queries> visibility). */
+    private String miLinkVersion() {
+        try {
+            return getPackageManager().getPackageInfo(MI_LINK_PACKAGE, 0).versionName;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void updateHero() {
         long todayStart = startOfToday();
         int todaySynced = 0;
         int blocked = 0;

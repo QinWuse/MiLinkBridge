@@ -152,12 +152,20 @@ final class ObserveHooks {
                         ? sbn.getPackageName() : safe(arg0);
                 if (BridgeConfig.isSelfPackage(pkg)) return result;
                 int deviceType = deviceType(arg1);
+                String deviceName = deviceName(arg1);
+                boolean knownIphoneType = false;
+                for (int type : BridgeConfig.IPHONE_DEVICE_TYPES) {
+                    if (type == deviceType) {
+                        knownIphoneType = true;
+                        break;
+                    }
+                }
                 boolean force = BridgeConfig.FORCE_OUT_DEVICE
-                        && deviceType == BridgeConfig.DEVICE_TYPE_IPHONE;
+                        && (knownIphoneType || BridgeConfig.looksLikeIphone(deviceName));
                 Log.i(TAG, "[OUT-device] result=" + result
                         + (force && !Boolean.TRUE.equals(result) ? " -> forced=true" : "")
                         + " pkg=" + pkg
-                        + " deviceType=" + deviceType
+                        + " deviceType=" + deviceType + " deviceName=" + deviceName
                         + " deviceSubInfo=" + safe(arg1, 1600));
                 if (force) return Boolean.TRUE;
             } catch (Throwable error) {
@@ -176,6 +184,18 @@ final class ObserveHooks {
             return value instanceof Integer ? (Integer) value : -1;
         } catch (Throwable ignored) {
             return -1;
+        }
+    }
+
+    /** Reads DeviceSubInfo.getDeviceName() reflectively; empty when unavailable. */
+    private static String deviceName(Object deviceSubInfo) {
+        if (deviceSubInfo == null) return "";
+        try {
+            Method getter = deviceSubInfo.getClass().getMethod("getDeviceName");
+            Object value = getter.invoke(deviceSubInfo);
+            return value == null ? "" : String.valueOf(value);
+        } catch (Throwable ignored) {
+            return "";
         }
     }
 
@@ -269,6 +289,9 @@ final class ObserveHooks {
             } catch (Throwable error) {
                 Log.w(TAG, "[IN-present] context lookup failed: " + error);
             }
+
+            // Any ANCS notification means the iPhone is actively connected.
+            BridgeClient.noteDeviceActivity(context, device);
 
             if (context != null && BridgeConfig.ENABLE_APP_FILTER
                     && !BridgeClient.isAppEnabled(context, appId)) {

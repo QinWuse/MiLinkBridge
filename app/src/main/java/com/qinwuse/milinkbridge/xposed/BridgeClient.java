@@ -17,6 +17,8 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -39,7 +41,88 @@ final class BridgeClient {
     private static volatile long configLoadedAt;
     private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
 
+    private static volatile ScheduledExecutorService heartbeatScheduler;
+    private static volatile Context heartbeatContext;
+    private static volatile String hooksSummary = "unknown";
+    private static volatile String milinkVersion = "unknown";
+
     private BridgeClient() {
+    }
+
+    /** Stores the hook install summary (safe to call without a Context). */
+    static void configure(String hooks, String version) {
+        hooksSummary = hooks == null || hooks.isEmpty() ? "unknown" : hooks;
+        if (version != null && !version.isEmpty()) milinkVersion = version;
+    }
+
+    /**
+     * Ensures the periodic heartbeat is running. Called lazily from hooks that
+     * already hold a valid Context, because the host Application may be null
+     * at module-load time.
+     */
+    static void ensureHeartbeat(Context context) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        if (appContext == null) appContext = context;
+        heartbeatContext = appContext;
+        if ("unknown".equals(milinkVersion)) {
+            try {
+                String version = appContext.getPackageManager()
+                        .getPackageInfo("com.milink.service", 0).versionName;
+                if (version != null && !version.isEmpty()) milinkVersion = version;
+            } catch (Throwable ignored) {
+            }
+        }
+        writeHeartbeat();
+        if (heartbeatScheduler != null) return;
+        synchronized (BridgeClient.class) {
+            if (heartbeatScheduler != null) return;
+            ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "MB-Heartbeat");
+                thread.setDaemon(true);
+                return thread;
+            });
+            scheduler.scheduleAtFixedRate(() -> {
+                try {
+                    writeHeartbeat();
+                } catch (Throwable ignored) {
+                }
+            }, 30, 30, TimeUnit.SECONDS);
+            heartbeatScheduler = scheduler;
+        }
+    }
+
+    private static void writeHeartbeat() {
+        Context context = heartbeatContext;
+        if (context == null) return;
+        ContentValues values = new ContentValues();
+        values.put(BridgeContract.STATUS_HEARTBEAT, String.valueOf(System.currentTimeMillis()));
+        values.put(BridgeContract.STATUS_HOOKS, hooksSummary);
+        values.put(BridgeContract.STATUS_MILINK_VERSION, milinkVersion);
+        try {
+            context.getContentResolver().update(BridgeContract.URI_STATUS, values, null, null);
+        } catch (Throwable error) {
+            Log.w(TAG, "[sync] heartbeat write failed: " + error);
+        }
+    }
+
+    /** Records that an iPhone notification was just observed (connection signal). */
+    static void noteDeviceActivity(Context context, String device) {
+        if (context == null) return;
+        ensureHeartbeat(context);
+        Context appContext = context.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                ContentValues values = new ContentValues();
+                values.put(BridgeContract.STATUS_LAST_NOTIFICATION, String.valueOf(System.currentTimeMillis()));
+                if (device != null && !device.isEmpty()) {
+                    values.put(BridgeContract.STATUS_LAST_DEVICE, device);
+                }
+                appContext.getContentResolver().update(BridgeContract.URI_STATUS, values, null, null);
+            } catch (Throwable error) {
+                Log.w(TAG, "[sync] device activity write failed: " + error);
+            }
+        });
     }
 
     /** App Store country code chosen in the companion app (defaults to cn). */

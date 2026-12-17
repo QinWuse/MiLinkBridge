@@ -21,8 +21,9 @@ public class BridgeProvider extends ContentProvider {
     private static final int DB_VERSION = 1;
     private static final int MATCH_CONFIG = 1;
     private static final int MATCH_HISTORY = 2;
+    private static final int MATCH_STATUS = 3;
 
-    private static final String DEFAULT_CONFIG = "{\"apps\":{}}";
+    private static final String DEFAULT_CONFIG = "{\"apps\":{},\"region\":\"cn\"}";
 
     private static final UriMatcher MATCHER = new UriMatcher(UriMatcher.NO_MATCH);
 
@@ -30,6 +31,7 @@ public class BridgeProvider extends ContentProvider {
         MATCHER.addURI(BridgeContract.AUTHORITY, "config", MATCH_CONFIG);
         MATCHER.addURI(BridgeContract.AUTHORITY, "history", MATCH_HISTORY);
         MATCHER.addURI(BridgeContract.AUTHORITY, "history/#", MATCH_HISTORY);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "status", MATCH_STATUS);
     }
 
     private DbHelper helper;
@@ -49,6 +51,8 @@ public class BridgeProvider extends ContentProvider {
                 return "vnd.android.cursor.item/vnd.qinwuse.milinkbridge.config";
             case MATCH_HISTORY:
                 return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.history";
+            case MATCH_STATUS:
+                return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.status";
             default:
                 return null;
         }
@@ -86,6 +90,20 @@ public class BridgeProvider extends ContentProvider {
             }
             return out;
         }
+        if (match == MATCH_STATUS) {
+            SQLiteDatabase db = helper.getReadableDatabase();
+            String[] columns = new String[]{BridgeContract.COL_KEY, BridgeContract.COL_VALUE};
+            Cursor raw = db.query("settings", columns, null, null, null, null, null);
+            MatrixCursor out = new MatrixCursor(columns);
+            try {
+                while (raw.moveToNext()) {
+                    out.addRow(new Object[]{raw.getString(0), raw.getString(1)});
+                }
+            } finally {
+                raw.close();
+            }
+            return out;
+        }
         return null;
     }
 
@@ -104,17 +122,35 @@ public class BridgeProvider extends ContentProvider {
 
     @Override
     public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
-        if (MATCHER.match(uri) != MATCH_CONFIG || values == null) return 0;
-        String json = values.getAsString(BridgeContract.COL_JSON);
-        if (json == null) return 0;
-        SQLiteDatabase db = helper.getWritableDatabase();
-        ContentValues row = new ContentValues();
-        row.put("key", "config");
-        row.put("value", json);
-        long result = db.replace("settings", null, row);
-        if (result < 0) return 0;
-        notifyChanged(BridgeContract.URI_CONFIG);
-        return 1;
+        if (values == null) return 0;
+        int match = MATCHER.match(uri);
+        if (match == MATCH_CONFIG) {
+            String json = values.getAsString(BridgeContract.COL_JSON);
+            if (json == null) return 0;
+            SQLiteDatabase db = helper.getWritableDatabase();
+            ContentValues row = new ContentValues();
+            row.put("key", "config");
+            row.put("value", json);
+            long result = db.replace("settings", null, row);
+            if (result < 0) return 0;
+            notifyChanged(BridgeContract.URI_CONFIG);
+            return 1;
+        }
+        if (match == MATCH_STATUS) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            int count = 0;
+            for (String key : values.keySet()) {
+                String value = values.getAsString(key);
+                if (key == null || value == null) continue;
+                ContentValues row = new ContentValues();
+                row.put("key", key);
+                row.put("value", value);
+                if (db.replace("settings", null, row) >= 0) count++;
+            }
+            if (count > 0) notifyChanged(BridgeContract.URI_STATUS);
+            return count;
+        }
+        return 0;
     }
 
     @Override

@@ -32,8 +32,22 @@ final class BridgeConfig {
     /** iPhone -> Xiaomi: record every incoming notification in the app history. */
     static final boolean ENABLE_HISTORY = true;
 
-    /** Device type of iPhone targets in MiLink's DeviceSubInfo (observed on 18.2.5.0). */
+    /**
+     * Device type of iPhone targets in MiLink's DeviceSubInfo. Different
+     * HyperOS builds may report slightly different values, so this is only one
+     * of several signals used to identify an iPhone target.
+     */
     static final int DEVICE_TYPE_IPHONE = 11;
+
+    /** Extra device types seen for iPhone targets on other ROM builds. */
+    static final int[] IPHONE_DEVICE_TYPES = {11, 12, 13};
+
+    /** True when a device name looks like an iPhone (case-insensitive). */
+    static boolean looksLikeIphone(String deviceName) {
+        if (deviceName == null) return false;
+        String lower = deviceName.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("iphone") || lower.contains("苹果手机");
+    }
 
     /**
      * MiLink's own notifications must never be re-forwarded: their package is

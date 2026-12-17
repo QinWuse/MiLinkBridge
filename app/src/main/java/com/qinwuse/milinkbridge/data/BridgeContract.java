@@ -10,9 +10,29 @@ public final class BridgeContract {
     public static final String AUTHORITY = "com.qinwuse.milinkbridge.bridge";
     public static final Uri URI_CONFIG = Uri.parse("content://" + AUTHORITY + "/config");
     public static final Uri URI_HISTORY = Uri.parse("content://" + AUTHORITY + "/history");
+    public static final Uri URI_STATUS = Uri.parse("content://" + AUTHORITY + "/status");
 
     /** Config query column: JSON payload {"apps":{"<ios bundle id>":false}}. */
     public static final String COL_JSON = "json";
+
+    // Status key/value columns (backed by the settings table)
+    public static final String COL_KEY = "key";
+    public static final String COL_VALUE = "value";
+
+    /** Last time (epoch ms) the hook process reported a heartbeat. */
+    public static final String STATUS_HEARTBEAT = "heartbeat";
+    /** Hook install summary, e.g. "persistent=6/6;out=3/3". */
+    public static final String STATUS_HOOKS = "hooks";
+    /** Last time (epoch ms) an iPhone notification was observed. */
+    public static final String STATUS_LAST_NOTIFICATION = "last_notification";
+    /** Device name of the last paired iPhone that sent a notification. */
+    public static final String STATUS_LAST_DEVICE = "last_device";
+    /** Version of the MiLink service the hook attached to. */
+    public static final String STATUS_MILINK_VERSION = "milink_version";
+    /** How long a heartbeat stays fresh (ms). */
+    public static final long HEARTBEAT_FRESH_MS = 120_000L;
+    /** How recently a notification must be to consider the iPhone "connected". */
+    public static final long DEVICE_CONNECTED_MS = 600_000L;
 
     // History columns
     public static final String COL_ID = "_id";

@@ -13,4 +13,10 @@
     <color name="status_blocked">#FF453A</color>
     <color name="status_blocked_bg">#FFF0EE</color>
     <color name="white">#FFFFFF</color>
+    <color name="status_ok">#2EAD6C</color>
+    <color name="status_warn">#F0A500</color>
+    <color name="status_error">#FF453A</color>
+    <color name="status_ok_bg">#E7F6ED</color>
+    <color name="status_warn_bg">#FFF4DE</color>
+    <color name="status_error_bg">#FFF0EE</color>
 </resources>
