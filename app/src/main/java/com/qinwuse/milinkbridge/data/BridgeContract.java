@@ -63,6 +63,9 @@ public final class BridgeContract {
     /** JSON key holding the preferred App Store country code (e.g. "cn", "us"). */
     public static final String KEY_REGION = "region";
 
+    /** JSON key holding whether notification deduplication is enabled (default true). */
+    public static final String KEY_DEDUP = "dedup";
+
     public static final String DEFAULT_REGION = "cn";
 
     public static final int MAX_HISTORY = 300;

@@ -4,7 +4,7 @@
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-0.9.0-blue)
+![Version](https://img.shields.io/badge/version-0.9.1-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
@@ -49,7 +49,7 @@
 | 深色模式 | 跟随系统 / 浅色 / 深色三档切换，偏好持久保存，完整适配深色配色 |
 | HyperOS 风格界面 | 纯 Java 自绘、渐变卡片、圆角列表与胶囊开关，无第三方 UI 依赖 |
 | 防止回环 | 小米互联服务自身展示的镜像通知不会被再次外发 |
-| 重复通知去重 | 展示前做两层比对：① 与小米本机近期通知比对（同应用、标题/正文归一化 + 字符 bigram 相似度，兼容“新消息：”前缀差异）；② 对已展示过的通知按设备、应用、通知 UID、日期与正文等字段生成 SHA-256 指纹并持久化保存。命中任一层就跳过，不重复展示也不写入历史 |
+| 重复通知去重 | 展示前做两层比对：① 与小米本机近期通知比对（同应用、标题/正文归一化 + 字符 bigram 相似度，兼容“新消息：”前缀差异）；② 对已展示过的通知按设备、应用、通知 UID、日期与正文等字段生成 SHA-256 指纹并持久化保存。命中任一层就跳过，不重复展示也不写入历史。应用首页「通用 › 通知去重」开关可随时开启或关闭该功能（默认开启） |
 
 **不支持的范围**
 

@@ -40,6 +40,7 @@ final class BridgeClient {
 
     private static volatile Map<String, Boolean> appSwitches;
     private static volatile String appStoreRegion = BridgeContract.DEFAULT_REGION;
+    private static volatile boolean dedupEnabled = true;
     private static volatile long configLoadedAt;
     private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
 
@@ -131,6 +132,20 @@ final class BridgeClient {
     static String getRegion() {
         String value = appStoreRegion;
         return value == null || value.isEmpty() ? BridgeContract.DEFAULT_REGION : value;
+    }
+
+    /** Whether notification deduplication is enabled in the companion app (defaults to true). */
+    static boolean isDedupEnabled(Context context) {
+        if (context != null) {
+            Map<String, Boolean> map = appSwitches;
+            long now = SystemClock.elapsedRealtime();
+            if (map == null) {
+                loadConfigSync(context);
+            } else if (now - configLoadedAt > CONFIG_TTL_MS) {
+                refreshAsync(context);
+            }
+        }
+        return dedupEnabled;
     }
 
     /** Returns true when notifications from this iOS bundle id may be shown. */
@@ -281,6 +296,7 @@ final class BridgeClient {
             JSONObject root = new JSONObject(json);
             String region = root.optString(BridgeContract.KEY_REGION, BridgeContract.DEFAULT_REGION);
             appStoreRegion = com.qinwuse.milinkbridge.icon.IconStore.normalizeRegion(region);
+            dedupEnabled = root.optBoolean(BridgeContract.KEY_DEDUP, true);
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return map;
             Iterator<String> keys = apps.keys();

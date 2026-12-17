@@ -97,6 +97,7 @@ public class MainActivity extends Activity {
     private TextView btnPullIcons;
     private TextView tvRegionValue;
     private TextView btnTheme;
+    private HyperSwitch switchDedup;
     private View heroCard;
     private View statusDot;
     private TextView tvStatusTitle;
@@ -107,6 +108,7 @@ public class MainActivity extends Activity {
     private boolean showAppsTab = true;
     private boolean reloadScheduled = false;
     private boolean pullingIcons = false;
+    private boolean dedupEnabled = true;
     private String appStoreRegion = BridgeContract.DEFAULT_REGION;
 
     private final ContentObserver historyObserver = new ContentObserver(handler) {
@@ -153,6 +155,13 @@ public class MainActivity extends Activity {
         btnPullIcons.setOnClickListener(v -> startPullIcons());
         tvRegionValue.setOnClickListener(v -> showRegionDialog());
         btnTheme.setOnClickListener(v -> showThemeDialog());
+        switchDedup.setOnCheckedChangeListener((button, checked) -> {
+            dedupEnabled = checked;
+            saveConfig();
+            Toast.makeText(this,
+                    checked ? "已开启通知去重" : "已关闭通知去重",
+                    Toast.LENGTH_SHORT).show();
+        });
         heroCard.setOnClickListener(v -> showStatusDetail());
         updateRegionLabel();
         selectTab(true);
@@ -231,6 +240,7 @@ public class MainActivity extends Activity {
         btnPullIcons = findViewById(R.id.btn_pull_icons);
         tvRegionValue = findViewById(R.id.tv_region_value);
         btnTheme = findViewById(R.id.btn_theme);
+        switchDedup = findViewById(R.id.switch_dedup);
         heroCard = findViewById(R.id.hero_card);
         statusDot = findViewById(R.id.status_dot);
         tvStatusTitle = findViewById(R.id.tv_status_title);
@@ -270,6 +280,7 @@ public class MainActivity extends Activity {
     private void loadConfig() {
         disabledApps.clear();
         appStoreRegion = BridgeContract.DEFAULT_REGION;
+        dedupEnabled = true;
         try {
             ContentResolver resolver = getContentResolver();
             try (Cursor cursor = resolver.query(BridgeContract.URI_CONFIG, null, null, null, null)) {
@@ -285,6 +296,7 @@ public class MainActivity extends Activity {
         } catch (Throwable error) {
             Log.w(TAG, "loadConfig failed", error);
         }
+        if (switchDedup != null) switchDedup.setChecked(dedupEnabled);
     }
 
     private void parseConfig(String json) {
@@ -293,6 +305,7 @@ public class MainActivity extends Activity {
             JSONObject root = new JSONObject(json);
             appStoreRegion = IconStore.normalizeRegion(
                     root.optString(BridgeContract.KEY_REGION, BridgeContract.DEFAULT_REGION));
+            dedupEnabled = root.optBoolean(BridgeContract.KEY_DEDUP, true);
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return;
             Iterator<String> keys = apps.keys();
@@ -315,6 +328,7 @@ public class MainActivity extends Activity {
             JSONObject root = new JSONObject();
             root.put(BridgeContract.KEY_APPS, apps);
             root.put(BridgeContract.KEY_REGION, appStoreRegion);
+            root.put(BridgeContract.KEY_DEDUP, dedupEnabled);
             ContentValues values = new ContentValues();
             values.put(BridgeContract.COL_JSON, root.toString());
             getContentResolver().update(BridgeContract.URI_CONFIG, values, null, null);

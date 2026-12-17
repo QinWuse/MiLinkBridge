@@ -118,7 +118,7 @@ final class ObserveHooks {
                             }
                             Object handler = chain.getThisObject();
                             Context context = handler == null ? null : handlerContext(handler);
-                            if (context != null) {
+                            if (context != null && BridgeClient.isDedupEnabled(context)) {
                                 BridgeClient.recordLocalNotification(
                                         context, sbn.getPackageName(), title, text);
                             }
@@ -347,7 +347,8 @@ final class ObserveHooks {
                 return null;
             }
 
-            if (BridgeConfig.ENABLE_LOCAL_DEDUP && context != null
+            boolean dedupEnabled = context != null && BridgeClient.isDedupEnabled(context);
+            if (BridgeConfig.ENABLE_LOCAL_DEDUP && dedupEnabled
                     && NotificationDedup.isDuplicateOfLocal(context, appId, title, message)) {
                 Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(local-duplicate)"
                         + "(uid=" + uid + ", titleLen=" + length(title)
@@ -355,7 +356,7 @@ final class ObserveHooks {
                 return null;
             }
 
-            if (BridgeConfig.ENABLE_DEDUP && context != null) {
+            if (BridgeConfig.ENABLE_DEDUP && dedupEnabled) {
                 String fingerprint = NotificationDedup.fingerprint(deviceId, appId, uid, date,
                         title, subtitle, message, messageType, verifyCode,
                         positiveLabel, negativeLabel);
