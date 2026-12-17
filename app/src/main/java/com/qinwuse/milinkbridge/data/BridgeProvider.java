@@ -18,10 +18,11 @@ import android.net.Uri;
  */
 public class BridgeProvider extends ContentProvider {
     private static final String DB_NAME = "bridge.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
     private static final int MATCH_CONFIG = 1;
     private static final int MATCH_HISTORY = 2;
     private static final int MATCH_STATUS = 3;
+    private static final int MATCH_LOCAL = 4;
 
     private static final String DEFAULT_CONFIG = "{\"apps\":{},\"region\":\"cn\"}";
 
@@ -32,6 +33,7 @@ public class BridgeProvider extends ContentProvider {
         MATCHER.addURI(BridgeContract.AUTHORITY, "history", MATCH_HISTORY);
         MATCHER.addURI(BridgeContract.AUTHORITY, "history/#", MATCH_HISTORY);
         MATCHER.addURI(BridgeContract.AUTHORITY, "status", MATCH_STATUS);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "local", MATCH_LOCAL);
     }
 
     private DbHelper helper;
@@ -53,6 +55,8 @@ public class BridgeProvider extends ContentProvider {
                 return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.history";
             case MATCH_STATUS:
                 return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.status";
+            case MATCH_LOCAL:
+                return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.local";
             default:
                 return null;
         }
@@ -104,20 +108,60 @@ public class BridgeProvider extends ContentProvider {
             }
             return out;
         }
+        if (match == MATCH_LOCAL) {
+            SQLiteDatabase db = helper.getReadableDatabase();
+            String[] columns = new String[]{
+                    BridgeContract.COL_ID, BridgeContract.COL_TIME, BridgeContract.COL_PKG,
+                    BridgeContract.COL_TITLE, BridgeContract.COL_TEXT
+            };
+            long cutoff = System.currentTimeMillis() - BridgeContract.LOCAL_NOTE_TTL_MS;
+            Cursor raw = db.query("local_notes", columns, "time>=?",
+                    new String[]{String.valueOf(cutoff)}, null, null,
+                    "time DESC, _id DESC", String.valueOf(BridgeContract.MAX_LOCAL_NOTES));
+            MatrixCursor out = new MatrixCursor(columns);
+            try {
+                while (raw.moveToNext()) {
+                    out.addRow(new Object[]{
+                            raw.getLong(0), raw.getLong(1), raw.getString(2),
+                            raw.getString(3), raw.getString(4)
+                    });
+                }
+            } finally {
+                raw.close();
+            }
+            return out;
+        }
         return null;
     }
 
     @Override
     public Uri insert(Uri uri, ContentValues values) {
-        if (MATCHER.match(uri) != MATCH_HISTORY || values == null) return null;
-        String appId = values.getAsString(BridgeContract.COL_APP_ID);
-        if (appId == null || appId.isEmpty()) return null;
-        SQLiteDatabase db = helper.getWritableDatabase();
-        long id = db.insert("history", null, values);
-        if (id < 0) return null;
-        trimHistory(db);
-        notifyChanged(BridgeContract.URI_HISTORY);
-        return ContentUris.withAppendedId(BridgeContract.URI_HISTORY, id);
+        if (values == null) return null;
+        int match = MATCHER.match(uri);
+        if (match == MATCH_HISTORY) {
+            String appId = values.getAsString(BridgeContract.COL_APP_ID);
+            if (appId == null || appId.isEmpty()) return null;
+            SQLiteDatabase db = helper.getWritableDatabase();
+            long id = db.insert("history", null, values);
+            if (id < 0) return null;
+            trimHistory(db);
+            notifyChanged(BridgeContract.URI_HISTORY);
+            return ContentUris.withAppendedId(BridgeContract.URI_HISTORY, id);
+        }
+        if (match == MATCH_LOCAL) {
+            String pkg = values.getAsString(BridgeContract.COL_PKG);
+            if (pkg == null || pkg.isEmpty()) return null;
+            if (!values.containsKey(BridgeContract.COL_TIME)) {
+                values.put(BridgeContract.COL_TIME, System.currentTimeMillis());
+            }
+            SQLiteDatabase db = helper.getWritableDatabase();
+            long id = db.insert("local_notes", null, values);
+            if (id < 0) return null;
+            trimLocalNotes(db);
+            notifyChanged(BridgeContract.URI_LOCAL);
+            return ContentUris.withAppendedId(BridgeContract.URI_LOCAL, id);
+        }
+        return null;
     }
 
     @Override
@@ -195,6 +239,17 @@ public class BridgeProvider extends ContentProvider {
         }
     }
 
+    private void trimLocalNotes(SQLiteDatabase db) {
+        try {
+            long cutoff = System.currentTimeMillis() - BridgeContract.LOCAL_NOTE_TTL_MS;
+            db.delete("local_notes", "time<?", new String[]{String.valueOf(cutoff)});
+            db.execSQL("DELETE FROM local_notes WHERE _id NOT IN "
+                    + "(SELECT _id FROM local_notes ORDER BY time DESC, _id DESC LIMIT "
+                    + BridgeContract.MAX_LOCAL_NOTES + ")");
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void notifyChanged(Uri uri) {
         Context context = getContext();
         if (context != null && context.getContentResolver() != null) {
@@ -223,11 +278,24 @@ public class BridgeProvider extends ContentProvider {
                     + "status INTEGER NOT NULL DEFAULT 1)");
             db.execSQL("CREATE INDEX idx_history_time ON history(time DESC)");
             db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+            createLocalNotes(db);
         }
 
         @Override
         public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-            // v1: initial schema
+            if (oldVersion < 2) {
+                createLocalNotes(db);
+            }
+        }
+
+        private static void createLocalNotes(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS local_notes ("
+                    + "_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + "time INTEGER NOT NULL, "
+                    + "pkg TEXT NOT NULL, "
+                    + "title TEXT, "
+                    + "text TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_local_notes_time ON local_notes(time DESC)");
         }
     }
 }

@@ -11,9 +11,11 @@ import com.qinwuse.milinkbridge.data.BridgeContract;
 
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -143,6 +145,68 @@ final class BridgeClient {
         }
         Boolean value = map.get(appId);
         return value == null || value;
+    }
+
+    /** Snapshot of a notification posted natively on the Xiaomi phone. */
+    static final class LocalNote {
+        final String pkg;
+        final String title;
+        final String text;
+        final long time;
+
+        LocalNote(String pkg, String title, String text, long time) {
+            this.pkg = pkg == null ? "" : pkg;
+            this.title = title == null ? "" : title;
+            this.text = text == null ? "" : text;
+            this.time = time;
+        }
+    }
+
+    /**
+     * Stores a native Xiaomi notification so that a matching iPhone mirror can
+     * be skipped. Written synchronously from the outgoing hook to avoid racing
+     * with the incoming notification that usually arrives right after it.
+     */
+    static void recordLocalNotification(Context context, String pkg, String title, String text) {
+        if (context == null || pkg == null || pkg.isEmpty()) return;
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        try {
+            ContentValues values = new ContentValues();
+            values.put(BridgeContract.COL_TIME, System.currentTimeMillis());
+            values.put(BridgeContract.COL_PKG, pkg);
+            values.put(BridgeContract.COL_TITLE, title == null ? "" : title);
+            values.put(BridgeContract.COL_TEXT, text == null ? "" : text);
+            app.getContentResolver().insert(BridgeContract.URI_LOCAL, values);
+        } catch (Throwable error) {
+            Log.w(TAG, "[sync] local note write failed: " + error);
+        }
+    }
+
+    /** Reads recent native Xiaomi notifications for duplicate matching. */
+    static List<LocalNote> queryLocalNotes(Context context) {
+        if (context == null) return Collections.emptyList();
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        List<LocalNote> notes = new ArrayList<>();
+        try (Cursor cursor = app.getContentResolver().query(
+                BridgeContract.URI_LOCAL, null, null, null, null)) {
+            if (cursor == null) return notes;
+            int pkgIndex = cursor.getColumnIndex(BridgeContract.COL_PKG);
+            int titleIndex = cursor.getColumnIndex(BridgeContract.COL_TITLE);
+            int textIndex = cursor.getColumnIndex(BridgeContract.COL_TEXT);
+            int timeIndex = cursor.getColumnIndex(BridgeContract.COL_TIME);
+            while (cursor.moveToNext()) {
+                notes.add(new LocalNote(
+                        pkgIndex >= 0 ? cursor.getString(pkgIndex) : "",
+                        titleIndex >= 0 ? cursor.getString(titleIndex) : "",
+                        textIndex >= 0 ? cursor.getString(textIndex) : "",
+                        timeIndex >= 0 ? cursor.getLong(timeIndex) : 0L));
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "[sync] local note query failed: " + error);
+        }
+        return notes;
     }
 
     /** Stores one notification history record (fire-and-forget). */

@@ -33,6 +33,18 @@ final class BridgeConfig {
     static final boolean ENABLE_HISTORY = true;
 
     /**
+     * iPhone -> Xiaomi: skip notifications whose content fingerprint was
+     * already shown (MiLink re-pushes existing notifications on reconnect).
+     */
+    static final boolean ENABLE_DEDUP = true;
+
+    /**
+     * iPhone -> Xiaomi: skip a mirrored notification when the same app on the
+     * Xiaomi phone already posted an identical notification natively.
+     */
+    static final boolean ENABLE_LOCAL_DEDUP = true;
+
+    /**
      * Device type of iPhone targets in MiLink's DeviceSubInfo. Different
      * HyperOS builds may report slightly different values, so this is only one
      * of several signals used to identify an iPhone target.

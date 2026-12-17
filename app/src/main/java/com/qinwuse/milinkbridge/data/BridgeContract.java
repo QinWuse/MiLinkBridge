@@ -11,6 +11,8 @@ public final class BridgeContract {
     public static final Uri URI_CONFIG = Uri.parse("content://" + AUTHORITY + "/config");
     public static final Uri URI_HISTORY = Uri.parse("content://" + AUTHORITY + "/history");
     public static final Uri URI_STATUS = Uri.parse("content://" + AUTHORITY + "/status");
+    /** Recent notifications posted natively on the Xiaomi phone, used for duplicate detection. */
+    public static final Uri URI_LOCAL = Uri.parse("content://" + AUTHORITY + "/local");
 
     /** Config query column: JSON payload {"apps":{"<ios bundle id>":false}}. */
     public static final String COL_JSON = "json";
@@ -43,6 +45,14 @@ public final class BridgeContract {
     public static final String COL_DEVICE = "device";
     public static final String COL_UID = "uid";
     public static final String COL_STATUS = "status";
+
+    // Local notification columns (reuse COL_TIME / COL_TITLE)
+    public static final String COL_PKG = "pkg";
+    public static final String COL_TEXT = "text";
+    /** How long a native Xiaomi notification stays eligible for duplicate matching. */
+    public static final long LOCAL_NOTE_TTL_MS = 30 * 60 * 1000L;
+    /** Maximum number of recent native notifications kept for matching. */
+    public static final int MAX_LOCAL_NOTES = 80;
 
     public static final int STATUS_BLOCKED = 0;
     public static final int STATUS_SYNCED = 1;

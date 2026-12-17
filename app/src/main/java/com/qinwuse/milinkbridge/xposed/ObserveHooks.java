@@ -96,6 +96,33 @@ final class ObserveHooks {
                                 + " uid=" + sbn.getUid()
                                 + " user=" + sbn.getUser()
                                 + " key=" + sbn.getKey());
+                        if (BridgeConfig.ENABLE_LOCAL_DEDUP) {
+                            android.app.Notification n = sbn.getNotification();
+                            String title = "";
+                            String text = "";
+                            if (n != null && n.extras != null) {
+                                CharSequence titleValue = n.extras.getCharSequence(
+                                        android.app.Notification.EXTRA_TITLE);
+                                if (titleValue == null) {
+                                    titleValue = n.extras.getCharSequence(
+                                            android.app.Notification.EXTRA_TITLE_BIG);
+                                }
+                                CharSequence textValue = n.extras.getCharSequence(
+                                        android.app.Notification.EXTRA_TEXT);
+                                if (textValue == null || textValue.length() == 0) {
+                                    textValue = n.extras.getCharSequence(
+                                            android.app.Notification.EXTRA_BIG_TEXT);
+                                }
+                                title = titleValue == null ? "" : titleValue.toString();
+                                text = textValue == null ? "" : textValue.toString();
+                            }
+                            Object handler = chain.getThisObject();
+                            Context context = handler == null ? null : handlerContext(handler);
+                            if (context != null) {
+                                BridgeClient.recordLocalNotification(
+                                        context, sbn.getPackageName(), title, text);
+                            }
+                        }
                     }
                 }
             } catch (Throwable error) {
@@ -265,15 +292,31 @@ final class ObserveHooks {
 
             String appId = "";
             String title = "";
+            String subtitle = "";
             String message = "";
+            String date = "";
+            String messageType = "";
+            String verifyCode = "";
+            String positiveLabel = "";
+            String negativeLabel = "";
             String device = "";
+            String deviceId = "";
             int uid = -1;
             try {
                 appId = str(call(arg, "appIdentifier"));
                 title = str(call(arg, "title"));
+                subtitle = str(call(arg, "subtitle"));
                 message = str(call(arg, "message"));
+                date = str(call(arg, "date"));
+                messageType = str(call(arg, "messageType"));
+                verifyCode = str(call(arg, "verifyCode"));
+                positiveLabel = str(call(arg, "positiveActionLabel"));
+                negativeLabel = str(call(arg, "negativeActionLabel"));
                 Object source = call(arg, "sourceDeviceInfo");
-                if (source != null) device = str(call(source, "deviceName"));
+                if (source != null) {
+                    device = str(call(source, "deviceName"));
+                    deviceId = str(call(source, "deviceId"));
+                }
                 Object uidValue = call(arg, "notificationUid");
                 if (uidValue instanceof Integer) uid = (Integer) uidValue;
             } catch (Throwable error) {
@@ -302,6 +345,26 @@ final class ObserveHooks {
                             BridgeContract.STATUS_BLOCKED);
                 }
                 return null;
+            }
+
+            if (BridgeConfig.ENABLE_LOCAL_DEDUP && context != null
+                    && NotificationDedup.isDuplicateOfLocal(context, appId, title, message)) {
+                Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(local-duplicate)"
+                        + "(uid=" + uid + ", titleLen=" + length(title)
+                        + ", textLen=" + length(message) + ")");
+                return null;
+            }
+
+            if (BridgeConfig.ENABLE_DEDUP && context != null) {
+                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, uid, date,
+                        title, subtitle, message, messageType, verifyCode,
+                        positiveLabel, negativeLabel);
+                if (NotificationDedup.isDuplicateAndMark(context, fingerprint)) {
+                    Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(duplicate uid=" + uid
+                            + ", date=" + date + ", titleLen=" + length(title)
+                            + ", textLen=" + length(message) + ")");
+                    return null;
+                }
             }
 
             Object result = chain.proceed();
@@ -346,6 +409,34 @@ final class ObserveHooks {
         if (field == null) return null;
         Object value = field.get(presenter);
         return value instanceof Context ? (Context) value : null;
+    }
+
+    /** Reads the mContext field from the outgoing NotificationHandler instance. */
+    private static volatile Field outHandlerContextField;
+
+    private static Context handlerContext(Object handler) {
+        try {
+            Field field = outHandlerContextField;
+            if (field == null) {
+                Class<?> type = handler.getClass();
+                while (type != null) {
+                    try {
+                        field = type.getDeclaredField("mContext");
+                        field.setAccessible(true);
+                        outHandlerContextField = field;
+                        break;
+                    } catch (NoSuchFieldException ignored) {
+                        type = type.getSuperclass();
+                    }
+                }
+            }
+            if (field == null) return null;
+            Object value = field.get(handler);
+            return value instanceof Context ? (Context) value : null;
+        } catch (Throwable error) {
+            Log.w(TAG, "[OUT-post] context lookup failed: " + error);
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------- plumbing
