@@ -53,7 +53,7 @@
 | 防止回环 | 小米互联服务自身展示的镜像通知不会被再次外发 |
 | 重复通知去重 | 展示前做两层比对：① 与小米本机近期通知比对（同应用、标题/正文归一化 + 字符 bigram 相似度，兼容“新消息：”前缀差异）；② 对已展示过的通知按设备、应用、通知 UID、日期与正文等字段生成 SHA-256 指纹并持久化保存。命中任一层就跳过，不重复展示也不写入历史。应用首页「通用 › 通知去重」开关可随时开启或关闭该功能（默认开启） |
 | 重启重推静默 / 调试模式 | 按 iPhone 通知的原始时间戳过滤历史旧通知：MiLink 在服务重启或蓝牙重连后重推的旧通知（原始时间超过 2 分钟）默认被静默跳过，不再成批刷屏；打开「通用 › 调试模式」后则可重新展示全部通知并跳过去重，仅用于调试 |
-| 后台保活（Root） | 「通用 › 后台保活（Root）」开关会请求 Root 权限，将互联服务加入电池优化白名单、允许后台运行、设为活跃待机桶，并通过 Root 守护脚本持续降低 MiLink 进程的 `oom_score_adj`；开机后自动重新应用 |
+| 后台保活 | 「通用 › 后台保活」提供 **关闭 / Root 自动保活 / 手动设置（无需 Root）** 三种选择，不强制 Root。Root 方式会请求权限，将互联服务加入电池优化白名单、允许后台运行、设为活跃待机桶，并通过 Root 守护脚本持续降低 MiLink 进程的 `oom_score_adj`，开机后自动重新应用；手动方式会弹出设置指引，并可一键打开两个应用的系统应用信息页 |
 | 在线检查更新 | 标题栏「更新」按钮请求 GitHub Releases API（`api.github.com/repos/QinWuse/MiLinkBridge/releases/latest`），对比版本号后弹出更新说明，可直接前往下载 APK 或打开 Release 页面 |
 
 **不支持的范围**
@@ -141,7 +141,7 @@
 - **应用**：列出所有出现过的 iPhone 应用，可单独开关是否同步到小米；关闭后新通知会被拦截，历史仍记录并标记「已拦截」。
 - **历史**：每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多 300 条，可清空。
 - **图标资源**（位于页面上方，通用开关之前）：自动拉取图标开关、手动拉取图标按钮（跳过已有图标）、App Store 地区选择器、自定义图标包导入/清除。
-- **通用**：通知去重、调试模式、后台保活（Root）三个开关；通知去重开关下方附原理说明。
+- **通用**：通知去重、调试模式两个开关，以及后台保活方式选择（关闭 / Root 自动 / 手动设置）；通知去重开关下方附原理说明。
 - **更新**：标题栏「更新」按钮检查 GitHub Release 并提示新版本。
 
 ### App Store 地区
@@ -178,16 +178,18 @@ icons/com.taobao.taobao4iphone.jpg
 
 标题栏「更新」按钮会连接 GitHub Releases 接口检查最新版本：有新版本时弹出更新说明，提供「前往下载」（直接打开 APK 资源链接）与「Release 页面」；已是最新版本会提示当前版本号。网络不可用时会提示失败原因。
 
-### 后台保活（Root）
+### 后台保活
 
-打开「通用 › 后台保活（Root）」时会弹出 root 授权请求。授权后应用会写入并启动一个轻量 Root 守护脚本，周期性地：
+「通用 › 后台保活」点击右侧选项可选择三种状态：
 
-- `cmd deviceidle whitelist +com.milink.service`（以及本应用）
-- `cmd appops set com.milink.service RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND allow`
-- `am set-standby-bucket com.milink.service active`
-- 将 MiLink 各进程的 `/proc/<pid>/oom_score_adj` 设为 `-900`
-
-关闭开关会停止守护脚本并移除白名单。重启手机后若开关仍开启，开机广播会自动重新应用这些设置。
+- **关闭**：不做任何保活处理。
+- **Root 自动保活**：会弹出 root 授权请求。授权后应用写入并启动一个轻量 Root 守护脚本，周期性地执行：
+  - `cmd deviceidle whitelist +com.milink.service`（以及本应用）
+  - `cmd appops set com.milink.service RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND allow`
+  - `am set-standby-bucket com.milink.service active`
+  - 将 MiLink 各进程的 `/proc/<pid>/oom_score_adj` 设为 `-900`
+  关闭或切换为手动设置时会停止守护脚本并移除白名单；重启手机后若仍为 Root 模式，开机广播会自动重新应用。
+- **手动设置（无需 Root）**：不需要 Root 权限，会弹出系统设置指引，并可一键打开「小米互联服务」或本应用的系统应用信息页，手动将省电策略设为无限制、允许自启动、加入电池优化白名单并在最近任务加锁。
 
 ### 刷新图标
 
@@ -264,7 +266,7 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 **Q：每次重启互联服务或重连蓝牙都会刷出一堆旧通知？**
 - 日常模式默认按 iPhone 原始通知时间过滤：超过 2 分钟的旧通知不会展示，日志会显示 `skipped(old-repush)`。
 - 如需查看重推的全量通知用于调试，打开「通用 › 调试模式」。
-- 想要减少互联服务被系统杀后台，可开启「通用 › 后台保活（Root）」。
+- 想要减少互联服务被系统杀后台，可打开「通用 › 后台保活」选择 Root 自动保活或手动设置（无需 Root）。
 
 **Q：如何自己提供图标？**
 - 在「图标资源 › 自定义图标包」导入 ZIP，文件名用 iOS 包名（如 `com.tencent.xin.png`）。自定义图标优先级最高，导入后即时生效；点击「清除」可恢复。
@@ -275,7 +277,8 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 
 **Q：后台保活提示 Root 授权失败？**
 - 确认设备已安装 KernelSU 或 Magisk 且本应用没有被拒绝授权；授权弹窗出现时需要在手机上点击允许。
-- 保活开关只影响系统对互联服务的后台限制，不修改互联服务本身。
+- 没有 Root 也没关系：在「通用 › 后台保活」里改选「手动设置（无需 Root）」，按弹窗指引在系统设置里允许两个应用后台运行即可。
+- 保活设置只影响系统对互联服务的后台限制，不修改互联服务本身。
 
 **Q：小米通知能发到 iPhone 吗？**
 - 客户端限制已放行，但小米云端会以 `90300 need subscribe Info` 拒绝白名单外的包名，该方向目前无法覆盖全部应用。
@@ -306,7 +309,7 @@ MiLinkBridge/
 │       │   ├── app/
 │       │   │   ├── MainActivity.java            HyperOS 风格主界面
 │       │   │   ├── HyperSwitch.java             自绘胶囊开关
-│       │   │   ├── RootKeepAlive.java           Root 后台保活与守护脚本
+│       │   │   ├── RootKeepAlive.java           后台保活模式、Root 守护脚本
 │       │   │   ├── BootReceiver.java            开机后恢复保活
 │       │   │   └── UpdateChecker.java           GitHub Release 更新检查
 │       │   ├── data/

@@ -4,13 +4,13 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** Re-applies root keep-alive after reboot when the option is enabled. */
+/** Re-applies root keep-alive after reboot when the root mode is selected. */
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
-        if (RootKeepAlive.isEnabled(context)) {
+        if (RootKeepAlive.MODE_ROOT.equals(RootKeepAlive.getMode(context))) {
             RootKeepAlive.applyAsync(context, true, null);
         }
     }

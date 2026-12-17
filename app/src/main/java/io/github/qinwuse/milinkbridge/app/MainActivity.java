@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -108,7 +109,7 @@ public class MainActivity extends Activity {
     private TextView btnClearPack;
     private HyperSwitch switchDedup;
     private HyperSwitch switchDebug;
-    private HyperSwitch switchKeepAlive;
+    private TextView tvKeepAliveMode;
     private HyperSwitch switchAutoIcon;
     private View heroCard;
     private View statusDot;
@@ -198,29 +199,12 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             if (checked) autoFetchIconsIfNeeded();
         });
-        switchKeepAlive.setOnCheckedChangeListener((button, checked) -> {
-            final boolean want = checked;
-            Toast.makeText(this,
-                    want ? "正在请求 Root 权限…" : "正在关闭后台保活…",
-                    Toast.LENGTH_SHORT).show();
-            RootKeepAlive.applyAsync(this, want, (ok, detail) -> runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (ok) {
-                    switchKeepAlive.setChecked(want);
-                    Toast.makeText(this,
-                            want ? "后台保活已开启（Root）" : "后台保活已关闭",
-                            Toast.LENGTH_SHORT).show();
-                } else {
-                    switchKeepAlive.setChecked(!want);
-                    Toast.makeText(this, "Root 授权失败：" + rootErrorMessage(detail),
-                            Toast.LENGTH_LONG).show();
-                }
-            }));
-        });
+        tvKeepAliveMode.setOnClickListener(v -> showKeepAliveDialog());
         heroCard.setOnClickListener(v -> showStatusDetail());
         updateRegionLabel();
-        // Re-apply keep-alive silently if it was enabled previously.
-        if (RootKeepAlive.isEnabled(this)) {
+        updateKeepAliveLabel();
+        // Re-apply root keep-alive silently only when root mode is selected.
+        if (RootKeepAlive.MODE_ROOT.equals(RootKeepAlive.getMode(this))) {
             RootKeepAlive.applyAsync(this, true, null);
         }
         selectTab(true);
@@ -353,8 +337,7 @@ public class MainActivity extends Activity {
         switchDedup = findViewById(R.id.switch_dedup);
         switchDebug = findViewById(R.id.switch_debug);
         switchAutoIcon = findViewById(R.id.switch_auto_icon);
-        switchKeepAlive = findViewById(R.id.switch_keepalive);
-        switchKeepAlive.setChecked(RootKeepAlive.isEnabled(this));
+        tvKeepAliveMode = findViewById(R.id.tv_keepalive_mode);
         heroCard = findViewById(R.id.hero_card);
         statusDot = findViewById(R.id.status_dot);
         tvStatusTitle = findViewById(R.id.tv_status_title);
@@ -398,6 +381,113 @@ public class MainActivity extends Activity {
         String compact = detail.replace('\n', ' ').trim();
         if (compact.length() > 120) compact = compact.substring(0, 120) + "…";
         return compact;
+    }
+
+    // ------------------------------------------------------------ keep-alive
+
+    private void updateKeepAliveLabel() {
+        if (tvKeepAliveMode == null) return;
+        String mode = RootKeepAlive.getMode(this);
+        if (RootKeepAlive.MODE_ROOT.equals(mode)) {
+            tvKeepAliveMode.setText("Root 自动 ▾");
+        } else if (RootKeepAlive.MODE_MANUAL.equals(mode)) {
+            tvKeepAliveMode.setText("手动设置 ▾");
+        } else {
+            tvKeepAliveMode.setText("关闭 ▾");
+        }
+    }
+
+    private void showKeepAliveDialog() {
+        String current = RootKeepAlive.getMode(this);
+        final String[] modes = {
+                RootKeepAlive.MODE_OFF, RootKeepAlive.MODE_ROOT, RootKeepAlive.MODE_MANUAL
+        };
+        String[] names = {"关闭", "Root 自动保活", "手动设置（无需 Root）"};
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i].equals(current)) {
+                checked = i;
+                break;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("后台保活方式")
+                .setSingleChoiceItems(names, checked, (dialog, which) -> {
+                    dialog.dismiss();
+                    selectKeepAliveMode(modes[which]);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void selectKeepAliveMode(String mode) {
+        final String previous = RootKeepAlive.getMode(this);
+        if (RootKeepAlive.MODE_OFF.equals(mode)) {
+            RootKeepAlive.setMode(this, RootKeepAlive.MODE_OFF);
+            updateKeepAliveLabel();
+            if (RootKeepAlive.MODE_ROOT.equals(previous)) {
+                RootKeepAlive.applyAsync(this, false, (ok, detail) -> runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, "后台保活已关闭", Toast.LENGTH_SHORT).show();
+                }));
+            } else {
+                Toast.makeText(this, "后台保活已关闭", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (RootKeepAlive.MODE_MANUAL.equals(mode)) {
+            if (RootKeepAlive.MODE_ROOT.equals(previous)) {
+                RootKeepAlive.applyAsync(this, false, null);
+            }
+            RootKeepAlive.setMode(this, RootKeepAlive.MODE_MANUAL);
+            updateKeepAliveLabel();
+            showManualKeepAliveDialog();
+            return;
+        }
+        // Root automatic mode: request su and start the watchdog.
+        Toast.makeText(this, "正在请求 Root 权限…", Toast.LENGTH_SHORT).show();
+        RootKeepAlive.applyAsync(this, true, (ok, detail) -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (ok) {
+                RootKeepAlive.setMode(this, RootKeepAlive.MODE_ROOT);
+                updateKeepAliveLabel();
+                Toast.makeText(this, "后台保活已开启（Root 自动）", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Root 自动保活失败：" + rootErrorMessage(detail)
+                                + "，可以改用手动设置", Toast.LENGTH_LONG).show();
+            }
+        }));
+    }
+
+    private void showManualKeepAliveDialog() {
+        String message = "无需 Root，按下面步骤在系统设置里手动允许后台运行：\n\n"
+                + "1. 打开「小米互联服务」的应用信息 → 省电策略 / 电池 → 设为「无限制」，自启动设为允许\n"
+                + "2. 打开「MiLink Bridge」的应用信息，同样设为「无限制」并允许自启动\n"
+                + "3. 电池优化里把这两个应用设为「不优化」\n"
+                + "4. 在最近任务里给它们加锁，避免被一键清理\n\n"
+                + "不同系统版本的菜单名称可能略有差异，也可以点下方按钮直接打开对应的应用信息页。";
+        new AlertDialog.Builder(this)
+                .setTitle("手动设置后台保活")
+                .setMessage(message)
+                .setPositiveButton("本应用设置", (d, w) -> openAppDetails(getPackageName()))
+                .setNeutralButton("互联服务设置", (d, w) -> openAppDetails("com.milink.service"))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void openAppDetails(String packageName) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + packageName));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable error) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_SETTINGS));
+            } catch (Throwable ignored) {
+                Toast.makeText(this, "无法打开系统设置：" + error, Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     // ------------------------------------------------------------------ data

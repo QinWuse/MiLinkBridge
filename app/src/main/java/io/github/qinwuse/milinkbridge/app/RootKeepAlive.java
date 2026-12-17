@@ -33,6 +33,13 @@ public final class RootKeepAlive {
     private static final String TAG = "MiLinkBridgeUI";
     private static final String PREFS = "milinkbridge_ui";
     private static final String KEY_ENABLED = "root_keepalive";
+    private static final String KEY_MODE = "keepalive_mode";
+    /** Keep-alive disabled. */
+    public static final String MODE_OFF = "off";
+    /** Root script keeps MiLink alive automatically. */
+    public static final String MODE_ROOT = "root";
+    /** User configures battery / autostart manually in system settings. */
+    public static final String MODE_MANUAL = "manual";
     private static final String WATCHDOG_FILE = "milink_keepalive.sh";
     private static final String PID_FILE = "/data/local/tmp/milinkbridge_keepalive.pid";
     private static final String MARKER_OK = "MILINK_OK";
@@ -58,17 +65,34 @@ public final class RootKeepAlive {
     private RootKeepAlive() {
     }
 
-    public static boolean isEnabled(Context context) {
-        if (context == null) return false;
+    /** Current keep-alive mode: off, root or manual. */
+    public static String getMode(Context context) {
+        if (context == null) return MODE_OFF;
         SharedPreferences prefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return prefs.getBoolean(KEY_ENABLED, false);
+        String mode = prefs.getString(KEY_MODE, null);
+        if (MODE_ROOT.equals(mode) || MODE_MANUAL.equals(mode) || MODE_OFF.equals(mode)) {
+            return mode;
+        }
+        // Migrate the legacy boolean flag written by older versions.
+        return prefs.getBoolean(KEY_ENABLED, false) ? MODE_ROOT : MODE_OFF;
     }
 
-    private static void setEnabled(Context context, boolean enabled) {
+    /** Persists the selected keep-alive mode. */
+    public static void setMode(Context context, String mode) {
+        if (context == null) return;
+        String normalized = MODE_ROOT.equals(mode) || MODE_MANUAL.equals(mode) ? mode : MODE_OFF;
         SharedPreferences prefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply();
+        prefs.edit()
+                .putString(KEY_MODE, normalized)
+                .putBoolean(KEY_ENABLED, MODE_ROOT.equals(normalized))
+                .apply();
+    }
+
+    /** True only when root keep-alive is the selected mode. */
+    public static boolean isEnabled(Context context) {
+        return MODE_ROOT.equals(getMode(context));
     }
 
     /** Applies (or removes) root keep-alive on a background thread. */
@@ -87,9 +111,6 @@ public final class RootKeepAlive {
                 } else {
                     detail = runSu(buildDisableScript());
                     ok = detail.contains(MARKER_OK);
-                }
-                if (ok) {
-                    setEnabled(app, enable);
                 }
                 Log.i(TAG, "[keepalive] enable=" + enable + " ok=" + ok
                         + " output=" + detail.replace('\n', ' ').trim());

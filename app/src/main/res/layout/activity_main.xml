@@ -609,7 +609,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:fontFamily="sans-serif-medium"
-                            android:text="后台保活（Root）"
+                            android:text="后台保活"
                             android:textColor="@color/text_primary"
                             android:textSize="15.5sp" />
 
@@ -618,17 +618,25 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
                             android:lineSpacingExtra="2dp"
-                            android:text="请求 Root 权限，把互联服务加入电池优化白名单、允许后台运行、设为活跃待机桶，并持续降低其进程回收优先级，减少被系统杀后台"
+                            android:text="可选 Root 自动或手动设置（无需 Root）。Root 方式会请求权限并把互联服务加入电池优化白名单、允许后台运行、降低进程回收优先级；手动方式会引导你在系统设置里逐项允许后台运行"
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <io.github.qinwuse.milinkbridge.app.HyperSwitch
-                        android:id="@+id/switch_keepalive"
-                        android:layout_width="52dp"
-                        android:layout_height="32dp"
+                    <TextView
+                        android:id="@+id/tv_keepalive_mode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
-                        android:contentDescription="后台保活开关" />
+                        android:background="@drawable/bg_segment"
+                        android:fontFamily="sans-serif-medium"
+                        android:paddingStart="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="6dp"
+                        android:text="关闭 ▾"
+                        android:textColor="@color/mi_blue"
+                        android:textSize="13sp" />
                 </LinearLayout>
 
                 <TextView
