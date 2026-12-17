@@ -11,9 +11,12 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 
+import com.qinwuse.milinkbridge.icon.IconPackImporter;
 import com.qinwuse.milinkbridge.icon.IconStore;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 
 /**
@@ -29,6 +32,8 @@ public class BridgeProvider extends ContentProvider {
     private static final int MATCH_STATUS = 3;
     private static final int MATCH_LOCAL = 4;
     private static final int MATCH_BUNDLED = 5;
+    private static final int MATCH_CUSTOM = 6;
+    private static final int MATCH_PACK_VERSION = 7;
 
     private static final String DEFAULT_CONFIG = "{\"apps\":{},\"region\":\"cn\"}";
 
@@ -41,6 +46,8 @@ public class BridgeProvider extends ContentProvider {
         MATCHER.addURI(BridgeContract.AUTHORITY, "status", MATCH_STATUS);
         MATCHER.addURI(BridgeContract.AUTHORITY, "local", MATCH_LOCAL);
         MATCHER.addURI(BridgeContract.AUTHORITY, "bundled_icon/*", MATCH_BUNDLED);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "custom_icon/*", MATCH_CUSTOM);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "icon_pack_version", MATCH_PACK_VERSION);
     }
 
     private DbHelper helper;
@@ -66,6 +73,10 @@ public class BridgeProvider extends ContentProvider {
                 return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.local";
             case MATCH_BUNDLED:
                 return "vnd.android.cursor.item/vnd.qinwuse.milinkbridge.bundled_icon";
+            case MATCH_CUSTOM:
+                return "vnd.android.cursor.item/vnd.qinwuse.milinkbridge.custom_icon";
+            case MATCH_PACK_VERSION:
+                return "vnd.android.cursor.item/vnd.qinwuse.milinkbridge.icon_pack_version";
             default:
                 return null;
         }
@@ -142,23 +153,59 @@ public class BridgeProvider extends ContentProvider {
         }
         if (match == MATCH_BUNDLED) {
             MatrixCursor out = new MatrixCursor(new String[]{BridgeContract.COL_PNG});
-            byte[] png = readBundledIcon(uri.getLastPathSegment());
+            byte[] png = readBundledIcon(uri.getLastPathSegment(), true);
             if (png != null && png.length > 0) {
                 out.addRow(new Object[]{png});
             }
             return out;
         }
+        if (match == MATCH_CUSTOM) {
+            MatrixCursor out = new MatrixCursor(new String[]{BridgeContract.COL_PNG});
+            byte[] png = readBundledIcon(uri.getLastPathSegment(), false);
+            if (png != null && png.length > 0) {
+                out.addRow(new Object[]{png});
+            }
+            return out;
+        }
+        if (match == MATCH_PACK_VERSION) {
+            MatrixCursor out = new MatrixCursor(new String[]{BridgeContract.COL_VERSION});
+            Context context = getContext();
+            String version = context == null
+                    ? "0:0" : IconPackImporter.readVersionToken(context);
+            out.addRow(new Object[]{version});
+            return out;
+        }
         return null;
     }
 
-    /** Reads assets/icons/<safe>.png for the hook process. */
-    private byte[] readBundledIcon(String appId) {
+    /**
+     * Reads the PNG bytes for an app id. Custom icons are checked first;
+     * {@code includeBundled} additionally falls back to assets/icons.
+     */
+    private byte[] readBundledIcon(String appId, boolean includeBundled) {
         if (appId == null || appId.isEmpty()) return null;
         Context context = getContext();
         if (context == null) return null;
-        String path = "icons/" + IconStore.safeName(appId) + ".png";
-        try (InputStream in = context.getAssets().open(path);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        String safe = IconStore.safeName(appId);
+        File custom = new File(new File(context.getFilesDir(), IconPackImporter.DIR_NAME),
+                safe + ".png");
+        if (custom.isFile() && custom.length() > 0) {
+            try (InputStream in = new FileInputStream(custom)) {
+                return readStream(in);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!includeBundled) return null;
+        String path = "icons/" + safe + ".png";
+        try (InputStream in = context.getAssets().open(path)) {
+            return readStream(in);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static byte[] readStream(InputStream in) throws Exception {
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             int total = 0;
             int read;
@@ -168,8 +215,6 @@ public class BridgeProvider extends ContentProvider {
                 out.write(buffer, 0, read);
             }
             return out.toByteArray();
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 

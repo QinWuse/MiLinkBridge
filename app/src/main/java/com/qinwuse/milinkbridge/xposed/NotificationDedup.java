@@ -8,6 +8,7 @@ import com.qinwuse.milinkbridge.icon.AppIconResolver;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -29,6 +30,8 @@ final class NotificationDedup {
     private static final String TAG = "MiLinkBridge";
     private static final String PREFS_NAME = "milinkbridge_dedup";
     private static final int MAX_ENTRIES = 500;
+    /** iPhone notifications older than this are treated as re-pushed history. */
+    private static final long OLD_NOTIFICATION_MS = 120_000L;
     private static final Object LOCK = new Object();
 
     private NotificationDedup() {
@@ -39,12 +42,14 @@ final class NotificationDedup {
      * visible content. PendingIntent is intentionally excluded because it may
      * be re-created when the same notification is delivered again.
      */
-    static String fingerprint(String deviceId, String appId, int uid, String date,
+    static String fingerprint(String deviceId, String appId, String date,
                               String title, String subtitle, String message,
                               String messageType, String verifyCode,
                               String positiveLabel, String negativeLabel) {
+        // UID is intentionally excluded: MiLink reassigns UIDs after a service
+        // restart or Bluetooth reconnect, while the ANCS date is stable.
         String raw = String.join("\u0001",
-                nz(deviceId), nz(appId), String.valueOf(uid), nz(date),
+                nz(deviceId), nz(appId), nz(date),
                 nz(title), nz(subtitle), nz(message), nz(messageType),
                 nz(verifyCode), nz(positiveLabel), nz(negativeLabel));
         try {
@@ -212,6 +217,60 @@ final class NotificationDedup {
             map.put(gram, count == null ? 1 : count + 1);
         }
         return map;
+    }
+
+    /**
+     * True when the notification's original iPhone timestamp is older than
+     * {@link #OLD_NOTIFICATION_MS}. MiLink re-pushes the whole iOS notification
+     * center on reconnect, so this filters old history regardless of when the
+     * reconnect happens.
+     */
+    static boolean isHistorical(String date, long nowMs) {
+        long age = ageMs(date, nowMs);
+        return age >= 0 && age > OLD_NOTIFICATION_MS;
+    }
+
+    /** Returns now - original notification time, or -1 when unparseable. */
+    static long ageMs(String date, long nowMs) {
+        Long time = parseAncsDate(date);
+        return time == null ? -1L : nowMs - time;
+    }
+
+    /**
+     * Parses the ANCS Date attribute (yyyyMMdd'T'HHmmss in device local time).
+     * Also tolerates epoch seconds/millis and ISO-like strings.
+     */
+    static Long parseAncsDate(String value) {
+        if (value == null) return null;
+        String s = value.trim();
+        if (s.isEmpty() || "null".equals(s)) return null;
+        if (s.length() >= 15 && s.charAt(8) == 'T') {
+            try {
+                SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US);
+                format.setLenient(false);
+                java.util.Date parsed = format.parse(s.substring(0, 15));
+                if (parsed != null) return parsed.getTime();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (s.matches("\\d{10,13}")) {
+            try {
+                long raw = Long.parseLong(s);
+                return raw < 100_000_000_000L ? raw * 1000L : raw;
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            String iso = s.replace(' ', 'T');
+            if (iso.length() >= 19) {
+                SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+                format.setLenient(false);
+                java.util.Date parsed = format.parse(iso.substring(0, 19));
+                if (parsed != null) return parsed.getTime();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static String nz(String value) {

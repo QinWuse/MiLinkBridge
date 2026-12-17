@@ -17,6 +17,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -62,7 +63,10 @@ public final class IconStore {
             Collections.synchronizedSet(new HashSet<>());
     private static final Set<String> BUNDLED_MISSING =
             Collections.synchronizedSet(new HashSet<>());
+    private static final Set<String> CUSTOM_MISSING =
+            Collections.synchronizedSet(new HashSet<>());
     private static final Map<String, Bitmap> MEMORY = new HashMap<>();
+    private static volatile String packVersionSeen;
 
     private IconStore() {
     }
@@ -82,16 +86,35 @@ public final class IconStore {
         return safe;
     }
 
+    /** Returns the user-imported custom icon for this app, or null when none exists. */
+    public static Bitmap getCustomIcon(Context context, String appId) {
+        if (context == null || appId == null || appId.isEmpty()) return null;
+        return readCustom(context, appId);
+    }
+
     /**
-     * Returns the best available icon without network access: preferred region
-     * cache, any other cached region, then the bundled icon pack.
+     * Returns the best available icon without network access: user-imported
+     * custom icon first, then preferred-region cache, any other cached region,
+     * and finally the bundled icon pack.
      */
     public static Bitmap getCachedIcon(Context context, String appId, String region) {
         if (context == null || appId == null || appId.isEmpty()) return null;
+        Bitmap custom = readCustom(context, appId);
+        if (custom != null) return custom;
         String selected = normalizeRegion(region);
         Bitmap cached = readAnyCache(context, appId, selected);
         if (cached != null) return cached;
         return readBundled(context, appId);
+    }
+
+    /** Drops in-memory icon caches; call after importing or clearing a custom pack. */
+    public static void clearMemoryCache() {
+        synchronized (MEMORY) {
+            MEMORY.clear();
+            BUNDLED_MISSING.clear();
+            CUSTOM_MISSING.clear();
+            packVersionSeen = null;
+        }
     }
 
     /**
@@ -241,6 +264,104 @@ public final class IconStore {
         return null;
     }
 
+    private static boolean isOwnApp(Context context) {
+        return "com.qinwuse.milinkbridge".equals(context.getPackageName());
+    }
+
+    private static String readPackVersion(Context context) {
+        if (isOwnApp(context)) {
+            try {
+                return IconPackImporter.readVersionToken(context);
+            } catch (Throwable ignored) {
+            }
+        }
+        try (Cursor cursor = context.getContentResolver().query(
+                BridgeContract.URI_ICON_PACK_VERSION, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(BridgeContract.COL_VERSION);
+                if (index >= 0) {
+                    String value = cursor.getString(index);
+                    if (value != null && !value.isEmpty()) return value;
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "[icon] pack version query failed: " + error);
+        }
+        return "0:" + IconPackImporter.customIconCount(context);
+    }
+
+    /** User-imported custom icon (highest priority), versioned so packs reload live. */
+    private static Bitmap readCustom(Context context, String appId) {
+        String version;
+        try {
+            version = readPackVersion(context);
+        } catch (Throwable ignored) {
+            version = "0";
+        }
+        String key = appId + "|custom";
+        synchronized (MEMORY) {
+            if (packVersionSeen == null || !packVersionSeen.equals(version)) {
+                packVersionSeen = version;
+                CUSTOM_MISSING.clear();
+                BUNDLED_MISSING.clear();
+                java.util.Iterator<String> iterator = MEMORY.keySet().iterator();
+                while (iterator.hasNext()) {
+                    String existing = iterator.next();
+                    if (existing.endsWith("|custom") || existing.endsWith("|bundled")) {
+                        iterator.remove();
+                    }
+                }
+            }
+            Bitmap hit = MEMORY.get(key);
+            if (hit != null) return hit;
+        }
+        if (CUSTOM_MISSING.contains(appId)) return null;
+        byte[] data = loadCustomBytes(context, appId);
+        if (data == null || data.length == 0) {
+            CUSTOM_MISSING.add(appId);
+            return null;
+        }
+        Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
+        if (bitmap == null) {
+            CUSTOM_MISSING.add(appId);
+            return null;
+        }
+        synchronized (MEMORY) {
+            MEMORY.put(key, bitmap);
+        }
+        return bitmap;
+    }
+
+    private static byte[] loadCustomBytes(Context context, String appId) {
+        if (isOwnApp(context)) {
+            try {
+                File file = IconPackImporter.customFile(context, appId);
+                if (file.isFile() && file.length() > 0) {
+                    try (InputStream in = new FileInputStream(file)) {
+                        return readAll(in, MAX_ICON_BYTES);
+                    }
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "[icon] custom icon read failed for " + appId + ": " + error);
+            }
+            return null;
+        }
+        try (Cursor cursor = context.getContentResolver().query(
+                BridgeContract.customIconUri(appId),
+                new String[]{BridgeContract.COL_PNG}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(BridgeContract.COL_PNG);
+                if (index >= 0) {
+                    byte[] blob = cursor.getBlob(index);
+                    if (blob != null && blob.length > 0) return blob;
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "[icon] custom icon query failed for " + appId + ": " + error);
+        }
+        return null;
+    }
+
     /** Bundled icon shipped in assets/icons/<safe>.png. */
     private static Bitmap readBundled(Context context, String appId) {
         String key = appId + "|bundled";
@@ -269,7 +390,7 @@ public final class IconStore {
         String assetPath = ASSET_DIR + "/" + safeName(appId) + ".png";
         // In the companion app process the asset can be read directly.
         try {
-            if (context.getPackageName().equals("com.qinwuse.milinkbridge")) {
+            if (isOwnApp(context)) {
                 try (InputStream in = context.getAssets().open(assetPath)) {
                     return readAll(in, MAX_ICON_BYTES);
                 }
@@ -413,7 +534,7 @@ public final class IconStore {
     }
 
     /** Draws the icon inside a squircle mask so it matches launcher rounding. */
-    private static Bitmap roundCorners(Bitmap source, float radiusFactor) {
+    public static Bitmap roundCorners(Bitmap source, float radiusFactor) {
         if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) return null;
         int w = source.getWidth();
         int h = source.getHeight();

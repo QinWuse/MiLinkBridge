@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
@@ -32,10 +33,12 @@ import com.qinwuse.milinkbridge.BuildConfig;
 import com.qinwuse.milinkbridge.R;
 import com.qinwuse.milinkbridge.data.BridgeContract;
 import com.qinwuse.milinkbridge.icon.AppIconResolver;
+import com.qinwuse.milinkbridge.icon.IconPackImporter;
 import com.qinwuse.milinkbridge.icon.IconStore;
 
 import org.json.JSONObject;
 
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -68,6 +71,7 @@ public class MainActivity extends Activity {
     private static final String[] THEME_NAMES = {"跟随系统", "浅色模式", "深色模式"};
 
     private static final String MI_LINK_PACKAGE = "com.milink.service";
+    private static final int REQUEST_IMPORT_PACK = 4001;
     private static final String[] REGION_CODES = {"cn", "hk", "tw", "us", "jp", "kr", "sg", "gb", "de", "fr"};
     private static final String[] REGION_NAMES = {
             "中国大陆 (CN)", "中国香港 (HK)", "中国台湾 (TW)", "美国 (US)", "日本 (JP)",
@@ -98,6 +102,10 @@ public class MainActivity extends Activity {
     private TextView btnPullIcons;
     private TextView tvRegionValue;
     private TextView btnTheme;
+    private TextView btnUpdate;
+    private TextView tvCustomPackStatus;
+    private TextView btnImportPack;
+    private TextView btnClearPack;
     private HyperSwitch switchDedup;
     private HyperSwitch switchDebug;
     private HyperSwitch switchKeepAlive;
@@ -112,6 +120,7 @@ public class MainActivity extends Activity {
     private boolean showAppsTab = true;
     private boolean reloadScheduled = false;
     private boolean pullingIcons = false;
+    private boolean importingPack = false;
     private boolean autoFetchRunning = false;
     private boolean dedupEnabled = true;
     private boolean debugRepush = false;
@@ -162,6 +171,9 @@ public class MainActivity extends Activity {
         btnPullIcons.setOnClickListener(v -> startPullIcons());
         tvRegionValue.setOnClickListener(v -> showRegionDialog());
         btnTheme.setOnClickListener(v -> showThemeDialog());
+        btnUpdate.setOnClickListener(v -> checkForUpdate());
+        btnImportPack.setOnClickListener(v -> openIconPackPicker());
+        btnClearPack.setOnClickListener(v -> confirmClearCustomPack());
         switchDedup.setOnCheckedChangeListener((button, checked) -> {
             dedupEnabled = checked;
             saveConfig();
@@ -222,7 +234,54 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         getContentResolver().registerContentObserver(BridgeContract.URI_HISTORY, true, historyObserver);
+        updateCustomPackLabel();
         loadData();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_IMPORT_PACK || resultCode != RESULT_OK
+                || data == null || data.getData() == null) {
+            return;
+        }
+        if (importingPack) return;
+        final Uri uri = data.getData();
+        importingPack = true;
+        btnImportPack.setEnabled(false);
+        btnImportPack.setText("正在导入…");
+        final Context app = getApplicationContext();
+        iconIo.execute(() -> {
+            int count = 0;
+            String error = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new java.io.IOException("无法打开所选文件");
+                count = IconPackImporter.importZip(app, in);
+            } catch (Throwable t) {
+                error = t.getMessage();
+                if (error == null || error.isEmpty()) error = t.toString();
+                Log.w(TAG, "import icon pack failed", t);
+            }
+            final int imported = count;
+            final String err = error;
+            handler.post(() -> {
+                importingPack = false;
+                btnImportPack.setEnabled(true);
+                btnImportPack.setText("导入 ZIP 图标包");
+                if (isFinishing() || isDestroyed()) return;
+                if (err == null) {
+                    IconStore.clearMemoryCache();
+                    reloadRequested.clear();
+                    updateCustomPackLabel();
+                    loadData();
+                    Toast.makeText(MainActivity.this,
+                            "导入完成：" + imported + " 个自定义图标", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(MainActivity.this,
+                            "导入失败：" + err, Toast.LENGTH_LONG).show();
+                }
+            });
+        });
     }
 
     @Override
@@ -287,6 +346,10 @@ public class MainActivity extends Activity {
         btnPullIcons = findViewById(R.id.btn_pull_icons);
         tvRegionValue = findViewById(R.id.tv_region_value);
         btnTheme = findViewById(R.id.btn_theme);
+        btnUpdate = findViewById(R.id.btn_update);
+        tvCustomPackStatus = findViewById(R.id.tv_custom_pack_status);
+        btnImportPack = findViewById(R.id.btn_import_pack);
+        btnClearPack = findViewById(R.id.btn_clear_pack);
         switchDedup = findViewById(R.id.switch_dedup);
         switchDebug = findViewById(R.id.switch_debug);
         switchAutoIcon = findViewById(R.id.switch_auto_icon);
@@ -725,6 +788,107 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ---------------------------------------------------------- custom icon pack
+
+    private void updateCustomPackLabel() {
+        if (tvCustomPackStatus == null || btnClearPack == null) return;
+        int count = IconPackImporter.customIconCount(this);
+        if (count > 0) {
+            tvCustomPackStatus.setText("已导入 " + count + " 个自定义图标（优先于内置与在线图标）");
+            btnClearPack.setVisibility(View.VISIBLE);
+        } else {
+            tvCustomPackStatus.setText("尚未导入自定义图标包");
+            btnClearPack.setVisibility(View.GONE);
+        }
+    }
+
+    private void openIconPackPicker() {
+        if (importingPack) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/zip", "application/x-zip-compressed", "application/octet-stream"
+        });
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_PACK);
+        } catch (Throwable error) {
+            Toast.makeText(this, "无法打开文件选择器：" + error, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void confirmClearCustomPack() {
+        final int count = IconPackImporter.customIconCount(this);
+        if (count == 0) {
+            updateCustomPackLabel();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("清除自定义图标包")
+                .setMessage("将删除已导入的 " + count
+                        + " 个自定义图标，恢复使用内置图标包、缓存与在线图标。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清除", (dialog, which) -> {
+                    IconPackImporter.clear(getApplicationContext());
+                    IconStore.clearMemoryCache();
+                    reloadRequested.clear();
+                    updateCustomPackLabel();
+                    loadData();
+                    Toast.makeText(this, "已清除自定义图标", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    // ------------------------------------------------------------ update check
+
+    private void checkForUpdate() {
+        if (!btnUpdate.isEnabled()) return;
+        btnUpdate.setEnabled(false);
+        btnUpdate.setText("检查中…");
+        UpdateChecker.checkAsync(BuildConfig.VERSION_NAME, (info, error) ->
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    btnUpdate.setEnabled(true);
+                    btnUpdate.setText("更新");
+                    if (error != null || info == null) {
+                        Log.w(TAG, "update check failed: " + error);
+                        Toast.makeText(this,
+                                "检查更新失败：" + (error == null ? "未知错误" : error),
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Log.i(TAG, "update check ok: latest=" + info.tagName
+                            + " current=" + BuildConfig.VERSION_NAME + " newer=" + info.newer);
+                    if (!info.newer) {
+                        Toast.makeText(this, "已是最新版本 v" + BuildConfig.VERSION_NAME,
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String notes = info.body == null ? "" : info.body.trim();
+                    if (notes.length() > 1400) notes = notes.substring(0, 1400) + "…";
+                    String message = "当前版本：v" + BuildConfig.VERSION_NAME
+                            + "\n最新版本：" + info.tagName + "\n\n" + notes;
+                    final String downloadUrl = info.apkUrl != null && !info.apkUrl.isEmpty()
+                            ? info.apkUrl : info.htmlUrl;
+                    new AlertDialog.Builder(this)
+                            .setTitle("发现新版本 " + info.tagName)
+                            .setMessage(message)
+                            .setPositiveButton("前往下载", (d, w) -> openExternalUrl(downloadUrl))
+                            .setNeutralButton("Release 页面", (d, w) -> openExternalUrl(info.htmlUrl))
+                            .setNegativeButton("稍后", null)
+                            .show();
+                }));
+    }
+
+    private void openExternalUrl(String url) {
+        if (TextUtils.isEmpty(url)) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable error) {
+            Toast.makeText(this, "无法打开链接：" + error, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     // ------------------------------------------------------------------ apps
 
     private void renderApps() {
@@ -901,6 +1065,8 @@ public class MainActivity extends Activity {
     }
 
     private android.graphics.Bitmap resolveAppIcon(String appId) {
+        android.graphics.Bitmap custom = IconStore.getCustomIcon(this, appId);
+        if (custom != null) return custom;
         String pkg = AppIconResolver.resolvePackage(this, appId);
         if (pkg != null) {
             android.graphics.Bitmap local = AppIconResolver.loadIcon(this, pkg);

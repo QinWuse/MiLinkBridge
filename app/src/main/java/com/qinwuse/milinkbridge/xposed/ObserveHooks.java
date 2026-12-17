@@ -350,17 +350,22 @@ final class ObserveHooks {
             boolean debugRepush = context != null && BridgeClient.isDebugRepushEnabled(context);
             boolean dedupActive = context != null && BridgeClient.isDedupEnabled(context) && !debugRepush;
 
-            // After a service restart MiLink re-pushes all existing iPhone
-            // notifications. In daily mode suppress that initial burst; only
-            // debugRepush shows it again.
+            // MiLink re-pushes the whole iPhone notification centre whenever
+            // the service reconnects (not only at process start). Suppress
+            // notifications whose original iPhone timestamp is old; only
+            // recent, newly arrived notifications are shown. Debug mode skips
+            // this filter together with dedup.
+            long now = System.currentTimeMillis();
             if (BridgeConfig.ENABLE_DEDUP && dedupActive
-                    && BridgeClient.inStartupRepushWindow()) {
-                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, uid, date,
+                    && NotificationDedup.isHistorical(date, now)) {
+                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, date,
                         title, subtitle, message, messageType, verifyCode,
                         positiveLabel, negativeLabel);
                 NotificationDedup.isDuplicateAndMark(context, fingerprint);
-                Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(startup-repush)"
-                        + "(uid=" + uid + ", date=" + date + ", titleLen=" + length(title)
+                Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(old-repush)"
+                        + "(uid=" + uid + ", date=" + date
+                        + ", ageMs=" + NotificationDedup.ageMs(date, now)
+                        + ", titleLen=" + length(title)
                         + ", textLen=" + length(message) + ")");
                 return null;
             }
@@ -374,7 +379,7 @@ final class ObserveHooks {
             }
 
             if (BridgeConfig.ENABLE_DEDUP && dedupActive) {
-                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, uid, date,
+                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, date,
                         title, subtitle, message, messageType, verifyCode,
                         positiveLabel, negativeLabel);
                 if (NotificationDedup.isDuplicateAndMark(context, fingerprint)) {
@@ -387,6 +392,7 @@ final class ObserveHooks {
 
             Object result = chain.proceed();
             Log.i(TAG, "[IN-present] app=" + appId + " -> shown(uid=" + uid
+                    + ", date=" + date + ", ageMs=" + NotificationDedup.ageMs(date, now)
                     + ", titleLen=" + length(title) + ", textLen=" + length(message)
                     + ", device=" + device + ")");
             if (context != null && BridgeConfig.ENABLE_HISTORY) {

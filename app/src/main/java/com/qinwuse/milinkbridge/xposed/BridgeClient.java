@@ -31,9 +31,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class BridgeClient {
     private static final String TAG = "MiLinkBridge";
     private static final long CONFIG_TTL_MS = 2000;
-    /** Window after the persistent process starts where MiLink re-pushes old notices. */
-    private static final long STARTUP_REPUSH_QUIET_MS = 20_000L;
-    private static final long PROCESS_START_ELAPSED = SystemClock.elapsedRealtime();
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "MB-BridgeClient");
@@ -158,14 +155,6 @@ final class BridgeClient {
     static boolean isAutoIconEnabled(Context context) {
         refreshConfigIfStale(context);
         return autoIconEnabled;
-    }
-
-    /**
-     * True shortly after the persistent process starts. MiLink re-pushes all
-     * existing iPhone notifications in this window after a service restart.
-     */
-    static boolean inStartupRepushWindow() {
-        return SystemClock.elapsedRealtime() - PROCESS_START_ELAPSED < STARTUP_REPUSH_QUIET_MS;
     }
 
     private static void refreshConfigIfStale(Context context) {

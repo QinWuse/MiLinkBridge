@@ -22,7 +22,22 @@ public final class BridgeContract {
         return Uri.parse(URI_BUNDLED_BASE + Uri.encode(appId == null ? "" : appId));
     }
 
-    /** Column holding PNG bytes for bundled icon queries. */
+    /** Base URI for user-imported custom icon pack entries. */
+    public static final String URI_CUSTOM_BASE = "content://" + AUTHORITY + "/custom_icon/";
+
+    /** Returns the provider URI that serves a custom PNG for an iOS bundle id. */
+    public static Uri customIconUri(String appId) {
+        return Uri.parse(URI_CUSTOM_BASE + Uri.encode(appId == null ? "" : appId));
+    }
+
+    /** Provider URI returning the current custom icon pack version token. */
+    public static final Uri URI_ICON_PACK_VERSION =
+            Uri.parse("content://" + AUTHORITY + "/icon_pack_version");
+
+    /** Column holding the icon pack version token. */
+    public static final String COL_VERSION = "version";
+
+    /** Column holding PNG bytes for bundled/custom icon queries. */
     public static final String COL_PNG = "png";
 
     /** Config query column: JSON payload {"apps":{"<ios bundle id>":false}}. */

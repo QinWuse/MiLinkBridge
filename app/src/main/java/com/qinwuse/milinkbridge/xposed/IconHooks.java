@@ -83,6 +83,11 @@ final class IconHooks {
                     if (appId != null) {
                         Object ctxArg = chain.getArg(0);
                         if (ctxArg instanceof Context context) {
+                            Bitmap custom = IconStore.getCustomIcon(context, appId);
+                            if (custom != null) {
+                                Log.i(TAG, "[icon] " + appId + " -> custom");
+                                return custom;
+                            }
                             String pkg = AppIconResolver.resolvePackage(context, appId);
                             if (pkg != null) {
                                 Bitmap icon = AppIconResolver.loadIcon(context, pkg);
