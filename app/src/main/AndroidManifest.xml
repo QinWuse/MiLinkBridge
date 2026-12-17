@@ -31,7 +31,7 @@
 
         <provider
             android:name=".data.BridgeProvider"
-            android:authorities="com.qinwuse.milinkbridge.bridge"
+            android:authorities="io.github.qinwuse.milinkbridge.bridge"
             android:exported="true"
             android:grantUriPermissions="false" />
 

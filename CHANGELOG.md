@@ -2,6 +2,14 @@
 
 所有重要变更记录在此文件。版本格式遵循 [Semantic Versioning](https://semver.org/)。
 
+## [0.12.0] - 2026-12-18
+
+### Changed
+- 应用包名由 `com.qinwuse.milinkbridge` 变更为 `io.github.qinwuse.milinkbridge`，以满足 LSPosed 官方模块仓库（Xposed-Modules-Repo）对 `io.github.<username>` 前缀的要求；源码目录、布局控件引用、ContentProvider authority、MIME 类型与模块入口同步更新。升级需先卸载旧版 `com.qinwuse.milinkbridge`，再安装新版并在 LSPosed 中重新启用模块、勾选作用域；旧版应用开关与通知历史不会迁移
+- Release 构建改用正式签名（RSA 4096，独立 release keystore，`keystore.properties` 与密钥均不入库），替代此前的 debug 签名
+- 移除 APK 内置的第三方应用图标包（`assets/icons/`），避免公开分发第三方图标；图标改由「图标资源 › 手动拉取图标」按钮按当前 App Store 地区拉取，或在自动拉取开启时按中国大陆 → 美国顺序补全，也可导入自定义图标包
+- 界面调整：图标资源与自定义图标包区域上移到「通用」三个开关（通知去重、调试模式、后台保活）之前；手动拉取按钮文案改为「手动拉取图标」
+
 ## [0.11.0] - 2026-12-17
 
 ### Added

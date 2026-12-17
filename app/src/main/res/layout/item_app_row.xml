@@ -44,7 +44,7 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <com.qinwuse.milinkbridge.app.HyperSwitch
+    <io.github.qinwuse.milinkbridge.app.HyperSwitch
         android:id="@+id/row_switch"
         android:layout_width="52dp"
         android:layout_height="32dp"

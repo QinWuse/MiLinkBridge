@@ -1,17 +1,40 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
 
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
 android {
-    namespace = "com.qinwuse.milinkbridge"
+    namespace = "io.github.qinwuse.milinkbridge"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.qinwuse.milinkbridge"
+        applicationId = "io.github.qinwuse.milinkbridge"
         minSdk = 34
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.11.0"
+        versionCode = 16
+        versionName = "0.12.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            if (keystorePropsFile.isFile) {
+                val path = keystoreProps.getProperty("storeFile")
+                if (!path.isNullOrBlank()) {
+                    storeFile = rootProject.file(path)
+                }
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     compileOptions {
@@ -26,6 +49,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystorePropsFile.isFile) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

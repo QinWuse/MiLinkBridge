@@ -6,6 +6,13 @@ app/build/
 # Local configuration
 local.properties
 
+# Release signing (never commit)
+keystore.properties
+*.jks
+*.keystore
+*.p12
+.keys/
+
 # IDE
 .idea/
 *.iml

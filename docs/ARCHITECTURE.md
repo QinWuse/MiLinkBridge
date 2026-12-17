@@ -47,10 +47,10 @@ AncsGattClient / AncsServiceHandler
 
 ### 应用开关与历史记录的数据流
 
-界面（`com.qinwuse.milinkbridge` 进程）与 Hook（`com.milink.service.persistent` 进程）分属不同 UID，通过应用导出的本地 ContentProvider 通信：
+界面（`io.github.qinwuse.milinkbridge` 进程）与 Hook（`com.milink.service.persistent` 进程）分属不同 UID，通过应用导出的本地 ContentProvider 通信：
 
 ```text
-[UI 开关切换] → ContentResolver.update(content://com.qinwuse.milinkbridge.bridge/config)
+[UI 开关切换] → ContentResolver.update(content://io.github.qinwuse.milinkbridge.bridge/config)
                        │  （JSON：{"apps":{"<ios bundle id>":false}}）
                        ▼
 [Hook 进程] BridgeClient.isAppEnabled() 同步查询 + 2 秒缓存 → 决定放行 / 拦截
@@ -92,7 +92,7 @@ NotifTransListenerService.onNotificationPosted(sbn)
 - `isDeviceSupported`：检查设备开关、**包名必须在订阅名单内**、且仅锁屏/息屏时流转；
 - **云端校验**：实测客户端放行 `com.android.shell` 通知后，云端返回 `code=90300, reason='need subscribe Info.'`，并触发退订。只靠客户端 Hook 无法绕过服务端校验。
 
-模块目前只对 `deviceType=11`（iPhone）强制放行 `isDeviceSupported`，并排除 `com.milink.service`/`com.qinwuse.milinkbridge` 自身通知以防止镜像通知被再次回发。要覆盖全部应用，后续需要把包名注册进云端订阅（尚未验证云端是否接受）或改用推送旁路（例如 Bark）。
+模块目前只对 `deviceType=11`（iPhone）强制放行 `isDeviceSupported`，并排除 `com.milink.service`/`io.github.qinwuse.milinkbridge` 自身通知以防止镜像通知被再次回发。要覆盖全部应用，后续需要把包名注册进云端订阅（尚未验证云端是否接受）或改用推送旁路（例如 Bark）。
 
 ## 4. 界面
 

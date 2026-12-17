@@ -4,7 +4,7 @@
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-0.11.0-blue)
+![Version](https://img.shields.io/badge/version-0.12.0-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
@@ -41,10 +41,10 @@
 | 能力 | 说明 |
 | --- | --- |
 | iPhone → 小米全应用放行 | 解除 ANCS 通知类别限制（`isValidNotification`）与 iOS 应用白名单限制（`isAppSubscribed`），邮件、抖音、淘宝、闲鱼、WorkBuddy、菜鸟等任意应用均可显示 |
-| 应用图标同步 | 本机已安装的应用直接读取本地图标；未安装的应用优先使用内置图标包与本地缓存，缺失时按 iOS 包名查询 App Store 公开接口并缓存；首次遇到时先显示文字徽标 |
-| 应用图标库 | 内置常见应用图标包（`assets/icons/`），支持中/港/台/美/日/韩/新/英/德/法十个 App Store 地区；图标按地区分文件缓存并支持跨地区回退，切换地区不会让已拉取的图标消失；手动拉取会跳过已有/内置图标 |
-| 自定义图标包 | 在「图标资源 › 自定义图标包」导入 ZIP 图标包：图片文件名即 iOS 包名（如 `com.tencent.xin.png`，支持 PNG/JPG/WEBP），导入后自动居中裁剪、圆角并保存到私有目录。自定义图标优先级最高，可一键清除恢复内置/在线图标 |
-| 自动拉取图标 | 「图标资源 › 自动拉取图标」开关（默认开启）：新应用出现时自动补全图标，先查询中国大陆区、再回退美国区；已有或内置的图标不会重复下载 |
+| 应用图标同步 | 本机已安装的应用直接读取本地图标；未安装的应用优先使用本地缓存，缺失时按 iOS 包名查询 App Store 公开接口并缓存；首次遇到时先显示文字徽标 |
+| 应用图标库 | 支持中/港/台/美/日/韩/新/英/德/法十个 App Store 地区；「手动拉取图标」按钮可一次为通知历史里的应用拉取图标（已有或已导入自定义图标的会跳过）；图标按地区分文件缓存并支持跨地区回退，切换地区不会让已拉取的图标消失 |
+| 自定义图标包 | 在「图标资源 › 自定义图标包」导入 ZIP 图标包：图片文件名即 iOS 包名（如 `com.tencent.xin.png`，支持 PNG/JPG/WEBP），导入后自动居中裁剪、圆角并保存到私有目录。自定义图标优先级最高，可一键清除恢复已安装应用图标/在线图标 |
+| 自动拉取图标 | 「图标资源 › 自动拉取图标」开关（默认开启）：新应用出现时自动补全图标，先查询中国大陆区、再回退美国区；已有图标不会重复下载 |
 | 按应用开关同步 | 为每个出现过的 iPhone 应用提供独立开关，关闭后该应用的新通知在展示前被拦截，历史仍会记录并标记「已拦截」 |
 | 通知历史记录 | 记录每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多保留最近 300 条，支持清空 |
 | 运行状态提示 | 蓝色状态卡片显示模块激活、iPhone 连接、Hook 装载情况，点击弹出完整状态详情与操作建议 |
@@ -93,7 +93,7 @@
 所有 Hook 只作用于 `com.milink.service`，按进程拆分：
 
 1. **iPhone → 小米**（`com.milink.service.persistent`，ANCS 蓝牙通道）：iPhone 通过 ANCS 把通知全量推到手机，互联服务原本只放行 `EventID==0` 且 `categoryID ∈ {0,1,4}`、且 bundle id 在订阅名单内的通知。模块把 `NotificationHandler#isValidNotification` 与 `#isAppSubscribed` 强制返回 `true`，实现全应用放行。
-2. **图标同步**（`com.milink.service.persistent`）：Hook `NotificationController#createNotificationBuilder` 记录当前处理的 iOS bundle id，在 `#getBitmap(Context,int)` 返回前替换为真实图标。解析优先级为：本机已安装应用图标 → App Store 官方图标（按地区缓存）→ 品牌色文字徽标兜底。
+2. **图标同步**（`com.milink.service.persistent`）：Hook `NotificationController#createNotificationBuilder` 记录当前处理的 iOS bundle id，在 `#getBitmap(Context,int)` 返回前替换为真实图标。解析优先级为：自定义图标 → 本机已安装应用图标 → App Store 官方图标（按地区缓存）→ 品牌色文字徽标兜底。
 3. **应用开关与历史**（`com.milink.service.persistent`）：Hook `NotificationPresenter#handleNotification(NotificationData)`，展示前通过本地 ContentProvider 查询该应用的开关，决定放行或拦截，并把每条通知写入私有 SQLite。界面用 `ContentObserver` 实时刷新。
 4. **小米 → iPhone 外发**（`com.milink.crossdeviceservice`）：Hook `listener.handle.NotificationHandler#isDeviceSupported`，对 iPhone 目标强制放行并排除自身通知防止回环；云端订阅校验仍会拒绝白名单外包名，属于已知限制。
 
@@ -124,6 +124,8 @@
 
 1. **准备环境**：解锁 Bootloader，刷入 KernelSU 或 Magisk，安装适配当前 Android 版本的 LSPosed（支持 libxposed API 101，测试使用 2.2.2）。
 2. **安装 APK**：从本仓库 Releases 下载 `MiLinkBridge-v<版本>.apk`，或按[构建](#构建)自行编译后安装。
+
+> **从 v0.12.0 起**包名由 `com.qinwuse.milinkbridge` 变更为 `io.github.qinwuse.milinkbridge`（为提交到 LSPosed 官方模块仓库），并改用正式签名。若设备装过旧版，请先卸载旧版，再安装新版，并在 LSPosed 中重新启用模块、勾选作用域；旧版的应用开关与通知历史不会迁移。
 3. **启用模块**：打开 LSPosed 管理器 → 模块 → 启用「MiLink Bridge」→ 作用域勾选 **小米互联服务（`com.milink.service`）**（模块清单已声明 `scope.list`，通常会自动勾选）。
 4. **重启互联服务**：`adb shell am force-stop com.milink.service`，或重启手机。
 5. **连接 iPhone**：手机通过澎湃互联连接 iPhone，确认状态卡片显示「已连接」。
@@ -138,19 +140,19 @@
 - **外观**：右上角切换「跟随系统 / 浅色模式 / 深色模式」，偏好持久保存。
 - **应用**：列出所有出现过的 iPhone 应用，可单独开关是否同步到小米；关闭后新通知会被拦截，历史仍记录并标记「已拦截」。
 - **历史**：每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多 300 条，可清空。
+- **图标资源**（位于页面上方，通用开关之前）：自动拉取图标开关、手动拉取图标按钮（跳过已有图标）、App Store 地区选择器、自定义图标包导入/清除。
 - **通用**：通知去重、调试模式、后台保活（Root）三个开关；通知去重开关下方附原理说明。
-- **图标资源**：自动拉取图标开关、一键手动拉取（跳过已有图标）、App Store 地区选择器、自定义图标包导入/清除。
 - **更新**：标题栏「更新」按钮检查 GitHub Release 并提示新版本。
 
 ### App Store 地区
 
 中国大陆 / 中国香港 / 中国台湾 / 美国 / 日本 / 韩国 / 新加坡 / 英国 / 德国 / 法国。切换地区后即时生效，图标缓存按地区分文件保存（`cacheDir/mb_icons/<bundleId>.<地区>.img`），不会互相覆盖。
 
-显示图标时按「当前地区缓存 → 任意地区缓存 → APK 内置图标包」的顺序读取，因此切换地区不会让之前拉取过的菜鸟等图标消失。部分应用仅在特定地区上架（如美区独占应用），手动拉取时选对应地区即可；已有任何图标的应用不会被重复下载。
+显示图标时按「自定义图标 → 当前地区缓存 → 任意地区缓存」的顺序读取，因此切换地区不会让之前拉取过的菜鸟等图标消失。部分应用仅在特定地区上架（如美区独占应用），手动拉取时选对应地区即可；已有任何图标的应用不会被重复下载。
 
-### 自动拉取图标与内置图标包
+### 手动拉取与自动拉取图标
 
-APK 的 `assets/icons/` 内置了常见应用图标（微信、QQ、抖音、淘宝、菜鸟、邮件、电话、WorkBuddy、彩云天气、有道、麦当劳、沃尔玛、抖音生活等）。开启「自动拉取图标」后，新出现且没有图标的应用会按 **中国大陆区 → 美国区** 的顺序自动尝试拉取；内置或已缓存的应用直接跳过，不会产生重复请求。
+APK 不再内置第三方应用图标。点击「图标资源 › 手动拉取图标」会按当前所选的 App Store 地区，为通知历史里出现过的应用逐个拉取图标（已有缓存或已导入自定义图标的会跳过），按钮会显示进度，完成后提示新增、跳过和失败数量。也可以打开「自动拉取图标」：新出现且没有图标的应用会按 **中国大陆区 → 美国区** 的顺序自动尝试拉取；已缓存的应用直接跳过，不会产生重复请求。
 
 ### 自定义图标包
 
@@ -164,8 +166,8 @@ icons/com.taobao.taobao4iphone.jpg
 
 - 支持任意目录层级，只取文件名；支持 PNG / JPG / JPEG / WEBP。
 - 导入时自动居中裁剪为正方形、缩放至不超过 512px 并做圆角处理，保存到应用私有目录 `files/custom_icons/`。
-- 图标显示优先级：**自定义图标包 → 已安装应用图标 → 已下载缓存 → APK 内置图标包**；Hook 进程通过 ContentProvider 读取自定义图标，导入后无需重启即可生效。
-- 导入完成后会显示已导入数量，可随时点击「清除」删除全部自定义图标并恢复内置/在线图标。
+- 图标显示优先级：**自定义图标包 → 已安装应用图标 → 已下载缓存（App Store 拉取）**；Hook 进程通过 ContentProvider 读取自定义图标，导入后无需重启即可生效。
+- 导入完成后会显示已导入数量，可随时点击「清除」删除全部自定义图标并恢复已安装应用图标/在线图标。
 
 ### 调试模式与重启静默
 
@@ -210,7 +212,7 @@ adb shell svc bluetooth disable && sleep 3 && adb shell svc bluetooth enable
 
 ## 配置文件
 
-模块与应用通过本地 ContentProvider 共享配置与数据，URI 前缀为 `content://com.qinwuse.milinkbridge.bridge`：
+模块与应用通过本地 ContentProvider 共享配置与数据，URI 前缀为 `content://io.github.qinwuse.milinkbridge.bridge`：
 
 | 路径 | 说明 |
 | --- | --- |
@@ -234,6 +236,15 @@ echo 'sdk.dir=/path/to/Android/Sdk' > local.properties
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
+正式构建需要项目根目录的 `keystore.properties`（已在 `.gitignore` 中忽略），指向 release keystore 并填写别名与密码；未提供该文件时 release 产物不签名：
+
+```properties
+storeFile=../.keys/MiLinkBridge/milinkbridge-release.p12
+storePassword=<your-password>
+keyAlias=milinkbridge
+keyPassword=<your-password>
+```
+
 Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 
 ---
@@ -246,8 +257,8 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 3. 查看日志：`adb logcat -s MiLinkBridge`，正常会出现 `[IN-valid] ... -> forced=true`、`[IN-subscribed] ... -> forced=true`。
 
 **Q：通知来了但没有图标 / 图标是文字徽标？**
-- 大部分常见应用已内置图标，开箱即用；首次遇到的未知应用会先显示文字徽标，后台按中国大陆 → 美国顺序查询 App Store 后，下一条通知或刷新后自动替换为真实图标。
-- 若自动拉取已关闭，可打开「图标资源 › 自动拉取图标」，或手动点击「拉取图标资源」。
+- 新应用首次遇到时会先显示文字徽标；点击「图标资源 › 手动拉取图标」后，或在开启自动拉取时按中国大陆 → 美国顺序查询 App Store，下一条通知或刷新后自动替换为真实图标。
+- 若自动拉取已关闭，可打开「图标资源 › 自动拉取图标」，或手动点击「手动拉取图标」。
 - 图标在不同 App Store 地区间会互相回退读取，不会因为切换地区而消失。
 
 **Q：每次重启互联服务或重连蓝牙都会刷出一堆旧通知？**
@@ -257,7 +268,7 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 
 **Q：如何自己提供图标？**
 - 在「图标资源 › 自定义图标包」导入 ZIP，文件名用 iOS 包名（如 `com.tencent.xin.png`）。自定义图标优先级最高，导入后即时生效；点击「清除」可恢复。
-- 不用于自定义图标包时，APK 已内置常见应用图标；未覆盖的应用会自动按中国大陆 → 美国顺序从 App Store 拉取并缓存。
+- 不用于自定义图标包时，未安装的应用可点击「手动拉取图标」按所选 App Store 地区拉取并缓存，或开启「自动拉取图标」（中国大陆 → 美国顺序）。
 
 **Q：检查更新按钮提示失败？**
 - 需要设备能访问 GitHub API（`api.github.com`）；网络受限时会提示对应错误。也可以直接访问项目 Release 页面下载新版 APK。
@@ -291,7 +302,7 @@ MiLinkBridge/
 │   ├── build.gradle.kts                        AGP / compileSdk 36 / 版本配置
 │   └── src/main/
 │       ├── AndroidManifest.xml                 Provider 声明 + 界面
-│       ├── java/com/qinwuse/milinkbridge/
+│       ├── java/io/github/qinwuse/milinkbridge/
 │       │   ├── app/
 │       │   │   ├── MainActivity.java            HyperOS 风格主界面
 │       │   │   ├── HyperSwitch.java             自绘胶囊开关
@@ -300,11 +311,11 @@ MiLinkBridge/
 │       │   │   └── UpdateChecker.java           GitHub Release 更新检查
 │       │   ├── data/
 │       │   │   ├── BridgeContract.java          Provider URI 与列定义
-│       │   │   └── BridgeProvider.java          配置 + 历史 + 内置/自定义图标 Provider
+│       │   │   └── BridgeProvider.java          配置 + 历史 + 自定义图标 Provider
 │       │   ├── icon/
 │       │   │   ├── AppIconResolver.java         iOS → Android 映射、徽标兜底
 │       │   │   ├── IconPackImporter.java        ZIP 自定义图标包导入与存储
-│       │   │   └── IconStore.java               内置/自定义图标、缓存与 App Store 查询
+│       │   │   └── IconStore.java               自定义图标、缓存与 App Store 查询
 │       │   └── xposed/
 │       │       ├── BridgeModule.java            模块入口，按进程装载 Hook
 │       │       ├── BridgeConfig.java            功能开关
@@ -313,7 +324,6 @@ MiLinkBridge/
 │       │       ├── ObserveHooks.java            IN/OUT 放行、应用开关与历史 Hook
 │       │       └── IconHooks.java               图标替换 Hook
 │       ├── res/                                 图标、布局、配色（含深色模式）
-│       ├── assets/icons/                        APK 内置应用图标包
 │       └── resources/META-INF/xposed/           module.prop / scope.list / java_init.list
 ├── docs/
 │   ├── ARCHITECTURE.md                         逆向分析与 Hook 设计
