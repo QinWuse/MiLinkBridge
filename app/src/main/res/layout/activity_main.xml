@@ -314,6 +314,15 @@
                             android:text="跳过与小米本机已有通知相同、或重复重推的 iPhone 镜像通知"
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="原理：先与小米本机近期通知做文本相似度比对，忽略“新消息：”等前缀和标点；同一条通知被重推时，再按设备、应用、时间与内容生成的指纹识别并跳过。"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
                     </LinearLayout>
 
                     <com.qinwuse.milinkbridge.app.HyperSwitch
