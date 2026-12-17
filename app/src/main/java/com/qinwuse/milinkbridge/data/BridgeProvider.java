@@ -11,6 +11,11 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 
+import com.qinwuse.milinkbridge.icon.IconStore;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+
 /**
  * Exported provider that lets the MiLink hook process read per-app switches
  * and append notification history. All data stays in this app's private
@@ -23,6 +28,7 @@ public class BridgeProvider extends ContentProvider {
     private static final int MATCH_HISTORY = 2;
     private static final int MATCH_STATUS = 3;
     private static final int MATCH_LOCAL = 4;
+    private static final int MATCH_BUNDLED = 5;
 
     private static final String DEFAULT_CONFIG = "{\"apps\":{},\"region\":\"cn\"}";
 
@@ -34,6 +40,7 @@ public class BridgeProvider extends ContentProvider {
         MATCHER.addURI(BridgeContract.AUTHORITY, "history/#", MATCH_HISTORY);
         MATCHER.addURI(BridgeContract.AUTHORITY, "status", MATCH_STATUS);
         MATCHER.addURI(BridgeContract.AUTHORITY, "local", MATCH_LOCAL);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "bundled_icon/*", MATCH_BUNDLED);
     }
 
     private DbHelper helper;
@@ -57,6 +64,8 @@ public class BridgeProvider extends ContentProvider {
                 return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.status";
             case MATCH_LOCAL:
                 return "vnd.android.cursor.dir/vnd.qinwuse.milinkbridge.local";
+            case MATCH_BUNDLED:
+                return "vnd.android.cursor.item/vnd.qinwuse.milinkbridge.bundled_icon";
             default:
                 return null;
         }
@@ -131,7 +140,37 @@ public class BridgeProvider extends ContentProvider {
             }
             return out;
         }
+        if (match == MATCH_BUNDLED) {
+            MatrixCursor out = new MatrixCursor(new String[]{BridgeContract.COL_PNG});
+            byte[] png = readBundledIcon(uri.getLastPathSegment());
+            if (png != null && png.length > 0) {
+                out.addRow(new Object[]{png});
+            }
+            return out;
+        }
         return null;
+    }
+
+    /** Reads assets/icons/<safe>.png for the hook process. */
+    private byte[] readBundledIcon(String appId) {
+        if (appId == null || appId.isEmpty()) return null;
+        Context context = getContext();
+        if (context == null) return null;
+        String path = "icons/" + IconStore.safeName(appId) + ".png";
+        try (InputStream in = context.getAssets().open(path);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                total += read;
+                if (total > 4 * 1024 * 1024) return null;
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     @Override

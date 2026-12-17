@@ -4,7 +4,7 @@
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-0.9.1-blue)
+![Version](https://img.shields.io/badge/version-0.10.0-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
@@ -41,8 +41,9 @@
 | 能力 | 说明 |
 | --- | --- |
 | iPhone → 小米全应用放行 | 解除 ANCS 通知类别限制（`isValidNotification`）与 iOS 应用白名单限制（`isAppSubscribed`），邮件、抖音、淘宝、闲鱼、WorkBuddy、菜鸟等任意应用均可显示 |
-| 应用图标同步 | 本机已安装的应用直接读取本地图标；未安装的应用按 iOS 包名查询 App Store 公开接口并缓存官方图标；首次遇到时先显示文字徽标 |
-| 应用图标库 | 内置 iOS → Android 包名别名表与归一化规则，支持中/港/台/美/日/韩/新/英/德/法十个 App Store 地区，可一键手动重新拉取 |
+| 应用图标同步 | 本机已安装的应用直接读取本地图标；未安装的应用优先使用内置图标包与本地缓存，缺失时按 iOS 包名查询 App Store 公开接口并缓存；首次遇到时先显示文字徽标 |
+| 应用图标库 | 内置常见应用图标包（`assets/icons/`），支持中/港/台/美/日/韩/新/英/德/法十个 App Store 地区；图标按地区分文件缓存并支持跨地区回退，切换地区不会让已拉取的图标消失；手动拉取会跳过已有/内置图标 |
+| 自动拉取图标 | 「图标资源 › 自动拉取图标」开关（默认开启）：新应用出现时自动补全图标，先查询中国大陆区、再回退美国区；已有或内置的图标不会重复下载 |
 | 按应用开关同步 | 为每个出现过的 iPhone 应用提供独立开关，关闭后该应用的新通知在展示前被拦截，历史仍会记录并标记「已拦截」 |
 | 通知历史记录 | 记录每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多保留最近 300 条，支持清空 |
 | 运行状态提示 | 蓝色状态卡片显示模块激活、iPhone 连接、Hook 装载情况，点击弹出完整状态详情与操作建议 |
@@ -50,6 +51,8 @@
 | HyperOS 风格界面 | 纯 Java 自绘、渐变卡片、圆角列表与胶囊开关，无第三方 UI 依赖 |
 | 防止回环 | 小米互联服务自身展示的镜像通知不会被再次外发 |
 | 重复通知去重 | 展示前做两层比对：① 与小米本机近期通知比对（同应用、标题/正文归一化 + 字符 bigram 相似度，兼容“新消息：”前缀差异）；② 对已展示过的通知按设备、应用、通知 UID、日期与正文等字段生成 SHA-256 指纹并持久化保存。命中任一层就跳过，不重复展示也不写入历史。应用首页「通用 › 通知去重」开关可随时开启或关闭该功能（默认开启） |
+| 重启重推静默 / 调试模式 | 互联服务重启后的 20 秒内，MiLink 重新推送的旧通知默认会被静默跳过，避免一次性刷出一堆通知；打开「通用 › 调试模式」后则可重新展示全部通知并跳过去重，仅用于调试 |
+| 后台保活（Root） | 「通用 › 后台保活（Root）」开关会请求 Root 权限，将互联服务加入电池优化白名单、允许后台运行、设为活跃待机桶，并通过 Root 守护脚本持续降低 MiLink 进程的 `oom_score_adj`；开机后自动重新应用 |
 
 **不支持的范围**
 
@@ -133,13 +136,34 @@
 - **外观**：右上角切换「跟随系统 / 浅色模式 / 深色模式」，偏好持久保存。
 - **应用**：列出所有出现过的 iPhone 应用，可单独开关是否同步到小米；关闭后新通知会被拦截，历史仍记录并标记「已拦截」。
 - **历史**：每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多 300 条，可清空。
-- **图标资源**：一键为所有已记录应用拉取图标，并显示 App Store 地区选择器。
+- **通用**：通知去重、调试模式、后台保活（Root）三个开关；通知去重开关下方附原理说明。
+- **图标资源**：自动拉取图标开关、一键手动拉取（跳过已有图标）、App Store 地区选择器。
 
 ### App Store 地区
 
 中国大陆 / 中国香港 / 中国台湾 / 美国 / 日本 / 韩国 / 新加坡 / 英国 / 德国 / 法国。切换地区后即时生效，图标缓存按地区分文件保存（`cacheDir/mb_icons/<bundleId>.<地区>.img`），不会互相覆盖。
 
-> 部分应用仅在特定地区上架，例如菜鸟、抖音、闲鱼、淘宝主要在中国大陆区可查，切换到其它地区后可能拉不到图标，属正常现象。
+显示图标时按「当前地区缓存 → 任意地区缓存 → APK 内置图标包」的顺序读取，因此切换地区不会让之前拉取过的菜鸟等图标消失。部分应用仅在特定地区上架（如美区独占应用），手动拉取时选对应地区即可；已有任何图标的应用不会被重复下载。
+
+### 自动拉取图标与内置图标包
+
+APK 的 `assets/icons/` 内置了常见应用图标（微信、QQ、抖音、淘宝、菜鸟、邮件、电话、WorkBuddy、彩云天气、有道、麦当劳、沃尔玛、抖音生活等）。开启「自动拉取图标」后，新出现且没有图标的应用会按 **中国大陆区 → 美国区** 的顺序自动尝试拉取；内置或已缓存的应用直接跳过，不会产生重复请求。
+
+### 调试模式与重启静默
+
+- **日常模式**（调试模式关闭、通知去重开启）：互联服务重启后的 20 秒内，MiLink 会重新推送 iPhone 现有通知，这些通知会被静默跳过（日志标记 `skipped(startup-repush)`），不会刷屏。
+- **调试模式**：打开「通用 › 调试模式」后，服务重启时重新推送的全部通知都会展示，并且跳过去重，便于调试与截图。
+
+### 后台保活（Root）
+
+打开「通用 › 后台保活（Root）」时会弹出 root 授权请求。授权后应用会写入并启动一个轻量 Root 守护脚本，周期性地：
+
+- `cmd deviceidle whitelist +com.milink.service`（以及本应用）
+- `cmd appops set com.milink.service RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND allow`
+- `am set-standby-bucket com.milink.service active`
+- 将 MiLink 各进程的 `/proc/<pid>/oom_score_adj` 设为 `-900`
+
+关闭开关会停止守护脚本并移除白名单。重启手机后若开关仍开启，开机广播会自动重新应用这些设置。
 
 ### 刷新图标
 
@@ -199,8 +223,17 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 3. 查看日志：`adb logcat -s MiLinkBridge`，正常会出现 `[IN-valid] ... -> forced=true`、`[IN-subscribed] ... -> forced=true`。
 
 **Q：通知来了但没有图标 / 图标是文字徽标？**
-- 首次遇到新应用时先显示文字徽标，后台查询 App Store 后，下一条通知或重推后自动替换为真实图标。
-- 部分应用仅在特定地区上架，在「图标资源」里切换到中国大陆区后重新拉取。
+- 大部分常见应用已内置图标，开箱即用；首次遇到的未知应用会先显示文字徽标，后台按中国大陆 → 美国顺序查询 App Store 后，下一条通知或刷新后自动替换为真实图标。
+- 若自动拉取已关闭，可打开「图标资源 › 自动拉取图标」，或手动点击「拉取图标资源」。
+- 图标在不同 App Store 地区间会互相回退读取，不会因为切换地区而消失。
+
+**Q：每次重启互联服务都会刷出一堆旧通知？**
+- 日常模式默认在服务重启后的 20 秒内静默跳过重推的旧通知；如需查看重推全量通知，打开「通用 › 调试模式」。
+- 想要减少互联服务被系统杀后台，可开启「通用 › 后台保活（Root）」。
+
+**Q：后台保活提示 Root 授权失败？**
+- 确认设备已安装 KernelSU 或 Magisk 且本应用没有被拒绝授权；授权弹窗出现时需要在手机上点击允许。
+- 保活开关只影响系统对互联服务的后台限制，不修改互联服务本身。
 
 **Q：小米通知能发到 iPhone 吗？**
 - 客户端限制已放行，但小米云端会以 `90300 need subscribe Info` 拒绝白名单外的包名，该方向目前无法覆盖全部应用。
@@ -230,20 +263,24 @@ MiLinkBridge/
 │       ├── java/com/qinwuse/milinkbridge/
 │       │   ├── app/
 │       │   │   ├── MainActivity.java            HyperOS 风格主界面
-│       │   │   └── HyperSwitch.java             自绘胶囊开关
+│       │   │   ├── HyperSwitch.java             自绘胶囊开关
+│       │   │   ├── RootKeepAlive.java           Root 后台保活与守护脚本
+│       │   │   └── BootReceiver.java            开机后恢复保活
 │       │   ├── data/
 │       │   │   ├── BridgeContract.java          Provider URI 与列定义
-│       │   │   └── BridgeProvider.java          配置 + 历史 SQLite Provider
+│       │   │   └── BridgeProvider.java          配置 + 历史 + 内置图标 Provider
 │       │   ├── icon/
 │       │   │   ├── AppIconResolver.java         iOS → Android 映射、徽标兜底
-│       │   │   └── IconStore.java               App Store 图标查询与缓存
+│       │   │   └── IconStore.java               内置图标包、缓存与 App Store 查询
 │       │   └── xposed/
 │       │       ├── BridgeModule.java            模块入口，按进程装载 Hook
 │       │       ├── BridgeConfig.java            功能开关
 │       │       ├── BridgeClient.java            读取开关、写入历史的进程间客户端
+│       │       ├── NotificationDedup.java       去重指纹与相似度比对
 │       │       ├── ObserveHooks.java            IN/OUT 放行、应用开关与历史 Hook
 │       │       └── IconHooks.java               图标替换 Hook
 │       ├── res/                                 图标、布局、配色（含深色模式）
+│       ├── assets/icons/                        APK 内置应用图标包
 │       └── resources/META-INF/xposed/           module.prop / scope.list / java_init.list
 ├── docs/
 │   ├── ARCHITECTURE.md                         逆向分析与 Hook 设计

@@ -1,6 +1,7 @@
 package com.qinwuse.milinkbridge.icon;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -9,18 +10,21 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.util.Log;
 
+import com.qinwuse.milinkbridge.data.BridgeContract;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -29,19 +33,23 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * On-demand icon library backed by the public iTunes lookup API.
+ * Icon library backed by bundled assets, the local cache and the public
+ * iTunes lookup API.
  *
- * <p>Given an iOS bundle id (e.g. {@code net.colorfulclouds.app.pro}), we ask
- * {@code itunes.apple.com/lookup?bundleId=...} for the official App Store icon
- * and cache the image under MiLink's cache dir. Downloads run on a background
- * thread; the first notification for an unknown app still renders the local
- * lettermark badge and later notifications pick up the downloaded icon.
+ * <p>Lookup order when rendering: preferred-region cache, any cached region
+ * (so switching the App Store region never makes a previously fetched icon
+ * disappear), then the bundled icon pack shipped in the APK. When no icon is
+ * available and automatic fetching is enabled, a background fetch runs in
+ * mainland-China store first and falls back to the US store. Manual pulls
+ * never re-download an app that already has an icon (cached or bundled).
  */
 public final class IconStore {
     private static final String TAG = "MiLinkBridge";
     private static final String DIR_NAME = "mb_icons";
+    private static final String ASSET_DIR = "icons";
     private static final int MAX_ICON_BYTES = 4 * 1024 * 1024;
     private static final int MAX_JSON_BYTES = 256 * 1024;
+    private static final String[] AUTO_REGIONS = {"cn", "us"};
 
     private static final ExecutorService POOL = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "MB-IconFetch");
@@ -51,6 +59,8 @@ public final class IconStore {
     private static final Set<String> IN_FLIGHT =
             Collections.synchronizedSet(new HashSet<>());
     private static final Set<String> FAILED =
+            Collections.synchronizedSet(new HashSet<>());
+    private static final Set<String> BUNDLED_MISSING =
             Collections.synchronizedSet(new HashSet<>());
     private static final Map<String, Bitmap> MEMORY = new HashMap<>();
 
@@ -65,43 +75,124 @@ public final class IconStore {
         return trimmed;
     }
 
-    /** Returns the cached App Store icon for this region, or null and kicks off a download. */
-    public static Bitmap cachedOrFetch(Context context, String appId, String region) {
-        String selected = normalizeRegion(region);
-        Bitmap cached = readCache(context, appId, selected);
-        if (cached != null) return cached;
-        schedule(context, appId, selected);
-        return null;
+    /** Safe file stem used for cache files and bundled asset names. */
+    public static String safeName(String appId) {
+        String safe = appId == null ? "" : appId.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safe.length() > 90) safe = safe.substring(0, 90);
+        return safe;
     }
 
     /**
-     * Synchronously downloads the official icon for the given region, replacing any
-     * cached copy. Intended to be called from a background thread (manual pull button).
+     * Returns the best available icon without network access: preferred region
+     * cache, any other cached region, then the bundled icon pack.
+     */
+    public static Bitmap getCachedIcon(Context context, String appId, String region) {
+        if (context == null || appId == null || appId.isEmpty()) return null;
+        String selected = normalizeRegion(region);
+        Bitmap cached = readAnyCache(context, appId, selected);
+        if (cached != null) return cached;
+        return readBundled(context, appId);
+    }
+
+    /**
+     * Returns the best cached/bundled icon, or schedules an automatic fetch
+     * (CN then US) when {@code allowFetch} is true and nothing exists.
+     */
+    public static Bitmap getIcon(Context context, String appId, String region, boolean allowFetch) {
+        Bitmap bitmap = getCachedIcon(context, appId, region);
+        if (bitmap != null) return bitmap;
+        if (allowFetch) prefetchAutoAsync(context, appId);
+        return null;
+    }
+
+    /** Backwards-compatible alias: cached icon or background fetch. */
+    public static Bitmap cachedOrFetch(Context context, String appId, String region) {
+        return getIcon(context, appId, region, true);
+    }
+
+    /** True when an icon exists in any cache region, memory, or the bundled pack. */
+    public static boolean hasIcon(Context context, String appId) {
+        return getCachedIcon(context, appId, "cn") != null;
+    }
+
+    /**
+     * Synchronously ensures an icon for the app exists. Tries mainland China
+     * first, then the US store. Returns true when an icon is available after
+     * the attempt. Existing icons (cache or bundled) are never re-downloaded.
+     */
+    public static boolean fetchAutoSync(Context context, String appId) {
+        if (context == null || appId == null || appId.isEmpty()) return false;
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        if (hasIcon(app, appId)) return true;
+        String key = "auto|" + appId;
+        FAILED.remove(key);
+        boolean ok = fetchWithFallback(app, appId);
+        if (!ok) FAILED.add(key);
+        return ok || hasIcon(app, appId);
+    }
+
+    /** Background automatic prefetch: CN store first, then US store. */
+    public static void prefetchAutoAsync(Context context, String appId) {
+        if (context == null || appId == null || appId.isEmpty()) return;
+        Context resolved = context.getApplicationContext();
+        final Context app = resolved == null ? context : resolved;
+        if (hasIcon(app, appId)) return;
+        String key = "auto|" + appId;
+        if (FAILED.contains(key)) return;
+        if (!IN_FLIGHT.add(key)) return;
+        POOL.execute(() -> {
+            try {
+                if (hasIcon(app, appId)) return;
+                if (!fetchWithFallback(app, appId)) FAILED.add(key);
+            } catch (Throwable error) {
+                FAILED.add(key);
+                Log.w(TAG, "[icon] auto fetch failed for " + appId + ": " + error);
+            } finally {
+                IN_FLIGHT.remove(key);
+            }
+        });
+    }
+
+    private static boolean fetchWithFallback(Context app, String appId) {
+        for (String region : AUTO_REGIONS) {
+            try {
+                fetch(app, appId, region);
+                Log.i(TAG, "[icon] fetched " + appId + " (" + region + ") from App Store");
+                return true;
+            } catch (Throwable error) {
+                Log.w(TAG, "[icon] fetch failed for " + appId + " (" + region + "): " + error);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Synchronously downloads the official icon for the given region. Returns
+     * the already cached image when present instead of re-downloading it.
      */
     public static Bitmap fetchIconNow(Context context, String appId, String region) throws Exception {
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
         String selected = normalizeRegion(region);
-        String key = appId + "|" + selected;
-        FAILED.remove(key);
-        synchronized (MEMORY) {
-            MEMORY.remove(key);
-        }
-        File existing = cacheFile(context, appId, selected);
-        if (existing.exists() && !existing.delete()) {
-            // Overwrite below anyway; a failed delete only means we reuse the same path.
-        }
-        fetch(context.getApplicationContext(), appId, selected);
-        Bitmap result = readCache(context, appId, selected);
+        Bitmap cached = readCache(app, appId, selected);
+        if (cached != null) return cached;
+        FAILED.remove(appId + "|" + selected);
+        fetch(app, appId, selected);
+        Bitmap result = readCache(app, appId, selected);
         if (result == null) throw new IllegalStateException("icon cache missing after fetch");
         return result;
     }
 
-    private static File cacheFile(Context context, String appId, String region) {
-        String safe = appId.replaceAll("[^A-Za-z0-9._-]", "_");
-        if (safe.length() > 90) safe = safe.substring(0, 90);
-        File dir = new File(context.getCacheDir(), DIR_NAME);
-        return new File(dir, safe + "." + region + ".img");
+    private static File cacheDir(Context context) {
+        return new File(context.getCacheDir(), DIR_NAME);
     }
 
+    private static File cacheFile(Context context, String appId, String region) {
+        return new File(cacheDir(context), safeName(appId) + "." + region + ".img");
+    }
+
+    /** Reads the exact region variant (memory or disk), without fallbacks. */
     private static Bitmap readCache(Context context, String appId, String region) {
         String key = appId + "|" + region;
         synchronized (MEMORY) {
@@ -123,23 +214,97 @@ public final class IconStore {
         }
     }
 
-    private static void schedule(Context context, String appId, String region) {
-        if (appId == null || appId.isEmpty()) return;
-        String key = appId + "|" + region;
-        if (FAILED.contains(key)) return;
-        if (!IN_FLIGHT.add(key)) return;
-        Context appContext = context.getApplicationContext();
-        POOL.execute(() -> {
-            try {
-                fetch(appContext, appId, region);
-                Log.i(TAG, "[icon] fetched " + appId + " (" + region + ") from App Store");
-            } catch (Throwable error) {
-                FAILED.add(key);
-                Log.w(TAG, "[icon] fetch failed for " + appId + " (" + region + "): " + error);
-            } finally {
-                IN_FLIGHT.remove(key);
+    /**
+     * Preferred-region cache first, then any other cached region on disk. This
+     * is what keeps icons stable when the user switches App Store regions.
+     */
+    private static Bitmap readAnyCache(Context context, String appId, String preferredRegion) {
+        Bitmap preferred = readCache(context, appId, preferredRegion);
+        if (preferred != null) return preferred;
+        try {
+            File dir = cacheDir(context);
+            String prefix = safeName(appId) + ".";
+            File[] files = dir.listFiles((d, name) ->
+                    name.startsWith(prefix) && name.endsWith(".img"));
+            if (files == null || files.length == 0) return null;
+            Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+            for (File file : files) {
+                String name = file.getName();
+                String region = name.substring(prefix.length(), name.length() - 4);
+                if (region.isEmpty()) continue;
+                Bitmap bitmap = readCache(context, appId, region);
+                if (bitmap != null) return bitmap;
             }
-        });
+        } catch (Throwable error) {
+            Log.w(TAG, "[icon] cache scan failed for " + appId + ": " + error);
+        }
+        return null;
+    }
+
+    /** Bundled icon shipped in assets/icons/<safe>.png. */
+    private static Bitmap readBundled(Context context, String appId) {
+        String key = appId + "|bundled";
+        synchronized (MEMORY) {
+            Bitmap hit = MEMORY.get(key);
+            if (hit != null) return hit;
+        }
+        if (BUNDLED_MISSING.contains(appId)) return null;
+        byte[] data = loadBundledBytes(context, appId);
+        if (data == null || data.length == 0) {
+            BUNDLED_MISSING.add(appId);
+            return null;
+        }
+        Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
+        if (bitmap == null) {
+            BUNDLED_MISSING.add(appId);
+            return null;
+        }
+        synchronized (MEMORY) {
+            MEMORY.put(key, bitmap);
+        }
+        return bitmap;
+    }
+
+    private static byte[] loadBundledBytes(Context context, String appId) {
+        String assetPath = ASSET_DIR + "/" + safeName(appId) + ".png";
+        // In the companion app process the asset can be read directly.
+        try {
+            if (context.getPackageName().equals("com.qinwuse.milinkbridge")) {
+                try (InputStream in = context.getAssets().open(assetPath)) {
+                    return readAll(in, MAX_ICON_BYTES);
+                }
+            }
+        } catch (Throwable ignored) {
+            // try the provider below
+        }
+        // The hook runs inside com.milink.service, so ask our provider for the bytes.
+        try (Cursor cursor = context.getContentResolver().query(
+                BridgeContract.bundledIconUri(appId),
+                new String[]{BridgeContract.COL_PNG}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(BridgeContract.COL_PNG);
+                if (index >= 0) {
+                    byte[] blob = cursor.getBlob(index);
+                    if (blob != null && blob.length > 0) return blob;
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "[icon] bundled icon query failed for " + appId + ": " + error);
+        }
+        return null;
+    }
+
+    private static byte[] readAll(InputStream in, int maxBytes) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) throw new IllegalStateException("icon too large");
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 
     private static void fetch(Context context, String appId, String region) throws Exception {

@@ -10,8 +10,8 @@ android {
         applicationId = "com.qinwuse.milinkbridge"
         minSdk = 34
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.9.2"
+        versionCode = 14
+        versionName = "0.10.0"
     }
 
     compileOptions {

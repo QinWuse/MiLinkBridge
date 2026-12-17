@@ -31,6 +31,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class BridgeClient {
     private static final String TAG = "MiLinkBridge";
     private static final long CONFIG_TTL_MS = 2000;
+    /** Window after the persistent process starts where MiLink re-pushes old notices. */
+    private static final long STARTUP_REPUSH_QUIET_MS = 20_000L;
+    private static final long PROCESS_START_ELAPSED = SystemClock.elapsedRealtime();
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "MB-BridgeClient");
@@ -41,6 +44,8 @@ final class BridgeClient {
     private static volatile Map<String, Boolean> appSwitches;
     private static volatile String appStoreRegion = BridgeContract.DEFAULT_REGION;
     private static volatile boolean dedupEnabled = true;
+    private static volatile boolean debugRepushEnabled = false;
+    private static volatile boolean autoIconEnabled = true;
     private static volatile long configLoadedAt;
     private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
 
@@ -136,16 +141,42 @@ final class BridgeClient {
 
     /** Whether notification deduplication is enabled in the companion app (defaults to true). */
     static boolean isDedupEnabled(Context context) {
-        if (context != null) {
-            Map<String, Boolean> map = appSwitches;
-            long now = SystemClock.elapsedRealtime();
-            if (map == null) {
-                loadConfigSync(context);
-            } else if (now - configLoadedAt > CONFIG_TTL_MS) {
-                refreshAsync(context);
-            }
-        }
+        refreshConfigIfStale(context);
         return dedupEnabled;
+    }
+
+    /**
+     * Debug mode: show every notification MiLink re-pushes after a restart and
+     * bypass deduplication. Disabled by default for daily use.
+     */
+    static boolean isDebugRepushEnabled(Context context) {
+        refreshConfigIfStale(context);
+        return debugRepushEnabled;
+    }
+
+    /** Whether missing app icons are fetched automatically (defaults to true). */
+    static boolean isAutoIconEnabled(Context context) {
+        refreshConfigIfStale(context);
+        return autoIconEnabled;
+    }
+
+    /**
+     * True shortly after the persistent process starts. MiLink re-pushes all
+     * existing iPhone notifications in this window after a service restart.
+     */
+    static boolean inStartupRepushWindow() {
+        return SystemClock.elapsedRealtime() - PROCESS_START_ELAPSED < STARTUP_REPUSH_QUIET_MS;
+    }
+
+    private static void refreshConfigIfStale(Context context) {
+        if (context == null) return;
+        Map<String, Boolean> map = appSwitches;
+        long now = SystemClock.elapsedRealtime();
+        if (map == null) {
+            loadConfigSync(context);
+        } else if (now - configLoadedAt > CONFIG_TTL_MS) {
+            refreshAsync(context);
+        }
     }
 
     /** Returns true when notifications from this iOS bundle id may be shown. */
@@ -297,6 +328,8 @@ final class BridgeClient {
             String region = root.optString(BridgeContract.KEY_REGION, BridgeContract.DEFAULT_REGION);
             appStoreRegion = com.qinwuse.milinkbridge.icon.IconStore.normalizeRegion(region);
             dedupEnabled = root.optBoolean(BridgeContract.KEY_DEDUP, true);
+            debugRepushEnabled = root.optBoolean(BridgeContract.KEY_DEBUG_REPUSH, false);
+            autoIconEnabled = root.optBoolean(BridgeContract.KEY_AUTO_ICON, true);
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return map;
             Iterator<String> keys = apps.keys();

@@ -333,6 +333,103 @@
                         android:contentDescription="通知去重开关" />
                 </LinearLayout>
 
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_card"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="18dp"
+                    android:paddingTop="16dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="16dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="调试模式"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15.5sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="服务重启后重新展示 iPhone 当前的全部通知，并跳过所有去重。仅用于调试，日常使用建议关闭"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="日常关闭时：互联服务重启后的 20 秒内，MiLink 重新推送的旧通知会被静默跳过，不再刷屏。"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <com.qinwuse.milinkbridge.app.HyperSwitch
+                        android:id="@+id/switch_debug"
+                        android:layout_width="52dp"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="12dp"
+                        android:contentDescription="调试模式开关" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_card"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="18dp"
+                    android:paddingTop="16dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="16dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="后台保活（Root）"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15.5sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="请求 Root 权限，把互联服务加入电池优化白名单、允许后台运行、设为活跃待机桶，并持续降低其进程回收优先级，减少被系统杀后台"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <com.qinwuse.milinkbridge.app.HyperSwitch
+                        android:id="@+id/switch_keepalive"
+                        android:layout_width="52dp"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="12dp"
+                        android:contentDescription="后台保活开关" />
+                </LinearLayout>
+
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -399,9 +496,48 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:lineSpacingExtra="2dp"
-                        android:text="为未安装的应用按 iOS 包名从所选地区的 App Store 拉取官方图标并缓存到本机"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
+                            android:text="内置常见应用图标包，开箱即用；缺失时按 iOS 包名从 App Store 拉取官方图标并缓存，切换地区也不会丢失已有图标"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="sans-serif-medium"
+                                android:text="自动拉取图标"
+                                android:textColor="@color/text_primary"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:lineSpacingExtra="2dp"
+                                android:text="自动为新出现的应用补全图标：先中国大陆、后美国 App Store；已有或内置的图标不会重复下载"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <com.qinwuse.milinkbridge.app.HyperSwitch
+                            android:id="@+id/switch_auto_icon"
+                            android:layout_width="52dp"
+                            android:layout_height="32dp"
+                            android:layout_marginStart="12dp"
+                            android:contentDescription="自动拉取图标开关" />
+                    </LinearLayout>
 
                     <TextView
                         android:id="@+id/btn_pull_icons"

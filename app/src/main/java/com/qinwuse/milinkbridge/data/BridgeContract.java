@@ -14,6 +14,17 @@ public final class BridgeContract {
     /** Recent notifications posted natively on the Xiaomi phone, used for duplicate detection. */
     public static final Uri URI_LOCAL = Uri.parse("content://" + AUTHORITY + "/local");
 
+    /** Base URI for bundled icon assets shipped inside the APK. */
+    public static final String URI_BUNDLED_BASE = "content://" + AUTHORITY + "/bundled_icon/";
+
+    /** Returns the provider URI that serves the bundled PNG for an iOS bundle id. */
+    public static Uri bundledIconUri(String appId) {
+        return Uri.parse(URI_BUNDLED_BASE + Uri.encode(appId == null ? "" : appId));
+    }
+
+    /** Column holding PNG bytes for bundled icon queries. */
+    public static final String COL_PNG = "png";
+
     /** Config query column: JSON payload {"apps":{"<ios bundle id>":false}}. */
     public static final String COL_JSON = "json";
 
@@ -65,6 +76,12 @@ public final class BridgeContract {
 
     /** JSON key holding whether notification deduplication is enabled (default true). */
     public static final String KEY_DEDUP = "dedup";
+
+    /** JSON key holding debug re-push mode: show every MiLink notification after restart (default false). */
+    public static final String KEY_DEBUG_REPUSH = "debugRepush";
+
+    /** JSON key holding whether missing app icons are fetched automatically (default true). */
+    public static final String KEY_AUTO_ICON = "autoIcon";
 
     public static final String DEFAULT_REGION = "cn";
 

@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> disabledApps = new LinkedHashSet<>();
     private final Set<String> reloadRequested = new HashSet<>();
+    private final Set<String> autoFetchAttempted = new HashSet<>();
     private final ExecutorService iconIo = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "MB-IconPull");
         thread.setDaemon(true);
@@ -98,6 +99,9 @@ public class MainActivity extends Activity {
     private TextView tvRegionValue;
     private TextView btnTheme;
     private HyperSwitch switchDedup;
+    private HyperSwitch switchDebug;
+    private HyperSwitch switchKeepAlive;
+    private HyperSwitch switchAutoIcon;
     private View heroCard;
     private View statusDot;
     private TextView tvStatusTitle;
@@ -108,7 +112,10 @@ public class MainActivity extends Activity {
     private boolean showAppsTab = true;
     private boolean reloadScheduled = false;
     private boolean pullingIcons = false;
+    private boolean autoFetchRunning = false;
     private boolean dedupEnabled = true;
+    private boolean debugRepush = false;
+    private boolean autoIconEnabled = true;
     private String appStoreRegion = BridgeContract.DEFAULT_REGION;
 
     private final ContentObserver historyObserver = new ContentObserver(handler) {
@@ -162,8 +169,48 @@ public class MainActivity extends Activity {
                     checked ? "已开启通知去重" : "已关闭通知去重",
                     Toast.LENGTH_SHORT).show();
         });
+        switchDebug.setOnCheckedChangeListener((button, checked) -> {
+            debugRepush = checked;
+            saveConfig();
+            Toast.makeText(this,
+                    checked ? "已开启调试模式：服务重启后将重推全部通知"
+                            : "已关闭调试模式：重启后不再重推旧通知",
+                    Toast.LENGTH_SHORT).show();
+        });
+        switchAutoIcon.setOnCheckedChangeListener((button, checked) -> {
+            autoIconEnabled = checked;
+            saveConfig();
+            Toast.makeText(this,
+                    checked ? "已开启自动拉取图标（先中国大陆，后美国）"
+                            : "已关闭自动拉取图标",
+                    Toast.LENGTH_SHORT).show();
+            if (checked) autoFetchIconsIfNeeded();
+        });
+        switchKeepAlive.setOnCheckedChangeListener((button, checked) -> {
+            final boolean want = checked;
+            Toast.makeText(this,
+                    want ? "正在请求 Root 权限…" : "正在关闭后台保活…",
+                    Toast.LENGTH_SHORT).show();
+            RootKeepAlive.applyAsync(this, want, (ok, detail) -> runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (ok) {
+                    switchKeepAlive.setChecked(want);
+                    Toast.makeText(this,
+                            want ? "后台保活已开启（Root）" : "后台保活已关闭",
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    switchKeepAlive.setChecked(!want);
+                    Toast.makeText(this, "Root 授权失败：" + rootErrorMessage(detail),
+                            Toast.LENGTH_LONG).show();
+                }
+            }));
+        });
         heroCard.setOnClickListener(v -> showStatusDetail());
         updateRegionLabel();
+        // Re-apply keep-alive silently if it was enabled previously.
+        if (RootKeepAlive.isEnabled(this)) {
+            RootKeepAlive.applyAsync(this, true, null);
+        }
         selectTab(true);
         loadData();
         Log.i(TAG, "theme=" + prefs().getString(KEY_THEME, THEME_SYSTEM)
@@ -241,6 +288,10 @@ public class MainActivity extends Activity {
         tvRegionValue = findViewById(R.id.tv_region_value);
         btnTheme = findViewById(R.id.btn_theme);
         switchDedup = findViewById(R.id.switch_dedup);
+        switchDebug = findViewById(R.id.switch_debug);
+        switchAutoIcon = findViewById(R.id.switch_auto_icon);
+        switchKeepAlive = findViewById(R.id.switch_keepalive);
+        switchKeepAlive.setChecked(RootKeepAlive.isEnabled(this));
         heroCard = findViewById(R.id.hero_card);
         statusDot = findViewById(R.id.status_dot);
         tvStatusTitle = findViewById(R.id.tv_status_title);
@@ -273,6 +324,17 @@ public class MainActivity extends Activity {
         updateHero();
         renderApps();
         renderHistory();
+        autoFetchIconsIfNeeded();
+    }
+
+    private static String rootErrorMessage(String detail) {
+        if (detail == null || detail.isEmpty()) return "未获得授权";
+        if (detail.contains("NO_SU")) return "未找到 su（请确认已安装 KernelSU/Magisk）";
+        if (detail.contains("TIMEOUT")) return "等待授权超时";
+        if (detail.contains("MILINK_FAIL")) return "保活守护进程启动失败";
+        String compact = detail.replace('\n', ' ').trim();
+        if (compact.length() > 120) compact = compact.substring(0, 120) + "…";
+        return compact;
     }
 
     // ------------------------------------------------------------------ data
@@ -281,6 +343,8 @@ public class MainActivity extends Activity {
         disabledApps.clear();
         appStoreRegion = BridgeContract.DEFAULT_REGION;
         dedupEnabled = true;
+        debugRepush = false;
+        autoIconEnabled = true;
         try {
             ContentResolver resolver = getContentResolver();
             try (Cursor cursor = resolver.query(BridgeContract.URI_CONFIG, null, null, null, null)) {
@@ -297,6 +361,8 @@ public class MainActivity extends Activity {
             Log.w(TAG, "loadConfig failed", error);
         }
         if (switchDedup != null) switchDedup.setChecked(dedupEnabled);
+        if (switchDebug != null) switchDebug.setChecked(debugRepush);
+        if (switchAutoIcon != null) switchAutoIcon.setChecked(autoIconEnabled);
     }
 
     private void parseConfig(String json) {
@@ -306,6 +372,8 @@ public class MainActivity extends Activity {
             appStoreRegion = IconStore.normalizeRegion(
                     root.optString(BridgeContract.KEY_REGION, BridgeContract.DEFAULT_REGION));
             dedupEnabled = root.optBoolean(BridgeContract.KEY_DEDUP, true);
+            debugRepush = root.optBoolean(BridgeContract.KEY_DEBUG_REPUSH, false);
+            autoIconEnabled = root.optBoolean(BridgeContract.KEY_AUTO_ICON, true);
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return;
             Iterator<String> keys = apps.keys();
@@ -329,6 +397,8 @@ public class MainActivity extends Activity {
             root.put(BridgeContract.KEY_APPS, apps);
             root.put(BridgeContract.KEY_REGION, appStoreRegion);
             root.put(BridgeContract.KEY_DEDUP, dedupEnabled);
+            root.put(BridgeContract.KEY_DEBUG_REPUSH, debugRepush);
+            root.put(BridgeContract.KEY_AUTO_ICON, autoIconEnabled);
             ContentValues values = new ContentValues();
             values.put(BridgeContract.COL_JSON, root.toString());
             getContentResolver().update(BridgeContract.URI_CONFIG, values, null, null);
@@ -572,6 +642,7 @@ public class MainActivity extends Activity {
         }
         pullingIcons = true;
         final String region = appStoreRegion;
+        final Context app = getApplicationContext();
         final List<String> ids = new ArrayList<>(appIds);
         final int total = ids.size();
         btnPullIcons.setEnabled(false);
@@ -579,37 +650,78 @@ public class MainActivity extends Activity {
         final int[] progress = {0};
         iconIo.execute(() -> {
             int success = 0;
+            int skipped = 0;
             int failed = 0;
             for (String appId : ids) {
                 try {
-                    IconStore.fetchIconNow(getApplicationContext(), appId, region);
-                    success++;
+                    if (IconStore.hasIcon(app, appId)) {
+                        skipped++;
+                    } else {
+                        IconStore.fetchIconNow(app, appId, region);
+                        success++;
+                    }
                 } catch (Throwable error) {
                     failed++;
                     Log.w(TAG, "pull icon failed: " + appId + " (" + region + ")", error);
                 }
                 final int done = progress[0] + 1;
                 progress[0] = done;
-                final int okFinal = success;
-                final int failFinal = failed;
                 handler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     btnPullIcons.setText("正在拉取… " + done + "/" + total);
                 });
             }
             final int okFinal = success;
+            final int skipFinal = skipped;
             final int failFinal = failed;
             handler.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 pullingIcons = false;
                 btnPullIcons.setEnabled(true);
                 btnPullIcons.setText("拉取图标资源");
+                Log.i(TAG, "pull icons done region=" + region + " added=" + okFinal
+                        + " skipped=" + skipFinal + " failed=" + failFinal);
                 Toast.makeText(MainActivity.this,
-                        "图标拉取完成：" + regionName(region) + " 成功 " + okFinal + "，失败 " + failFinal,
+                        "图标拉取完成：" + regionName(region) + " 新增 " + okFinal
+                                + "，已有跳过 " + skipFinal + "，失败 " + failFinal,
                         Toast.LENGTH_LONG).show();
                 reloadRequested.clear();
                 loadData();
             });
+        });
+    }
+
+    /** Background auto-fetch for apps in history without any icon (CN then US). */
+    private void autoFetchIconsIfNeeded() {
+        if (!autoIconEnabled || pullingIcons || autoFetchRunning) return;
+        final Context app = getApplicationContext();
+        final Set<String> missing = new LinkedHashSet<>();
+        for (HistoryItem item : history) {
+            if (TextUtils.isEmpty(item.appId)) continue;
+            if (autoFetchAttempted.contains(item.appId)) continue;
+            if (!IconStore.hasIcon(app, item.appId)) missing.add(item.appId);
+        }
+        if (missing.isEmpty()) return;
+        autoFetchRunning = true;
+        autoFetchAttempted.addAll(missing);
+        final List<String> ids = new ArrayList<>(missing);
+        iconIo.execute(() -> {
+            int fetched = 0;
+            try {
+                for (String appId : ids) {
+                    if (IconStore.fetchAutoSync(app, appId)) fetched++;
+                }
+            } finally {
+                autoFetchRunning = false;
+            }
+            Log.i(TAG, "auto icon fetch done: fetched=" + fetched + " of " + ids.size());
+            if (fetched > 0) {
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    reloadRequested.clear();
+                    loadData();
+                });
+            }
         });
     }
 
@@ -794,10 +906,10 @@ public class MainActivity extends Activity {
             android.graphics.Bitmap local = AppIconResolver.loadIcon(this, pkg);
             if (local != null) return local;
         }
-        android.graphics.Bitmap remote = IconStore.cachedOrFetch(this, appId, appStoreRegion);
+        android.graphics.Bitmap remote = IconStore.getIcon(this, appId, appStoreRegion, autoIconEnabled);
         if (remote != null) return remote;
         // First encounter: badge immediately, reload once the App Store icon is cached.
-        if (reloadRequested.add(appId) && !reloadScheduled) {
+        if (autoIconEnabled && reloadRequested.add(appId) && !reloadScheduled) {
             reloadScheduled = true;
             handler.postDelayed(() -> {
                 reloadScheduled = false;

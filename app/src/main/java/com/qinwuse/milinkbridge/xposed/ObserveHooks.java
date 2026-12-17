@@ -347,8 +347,25 @@ final class ObserveHooks {
                 return null;
             }
 
-            boolean dedupEnabled = context != null && BridgeClient.isDedupEnabled(context);
-            if (BridgeConfig.ENABLE_LOCAL_DEDUP && dedupEnabled
+            boolean debugRepush = context != null && BridgeClient.isDebugRepushEnabled(context);
+            boolean dedupActive = context != null && BridgeClient.isDedupEnabled(context) && !debugRepush;
+
+            // After a service restart MiLink re-pushes all existing iPhone
+            // notifications. In daily mode suppress that initial burst; only
+            // debugRepush shows it again.
+            if (BridgeConfig.ENABLE_DEDUP && dedupActive
+                    && BridgeClient.inStartupRepushWindow()) {
+                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, uid, date,
+                        title, subtitle, message, messageType, verifyCode,
+                        positiveLabel, negativeLabel);
+                NotificationDedup.isDuplicateAndMark(context, fingerprint);
+                Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(startup-repush)"
+                        + "(uid=" + uid + ", date=" + date + ", titleLen=" + length(title)
+                        + ", textLen=" + length(message) + ")");
+                return null;
+            }
+
+            if (BridgeConfig.ENABLE_LOCAL_DEDUP && dedupActive
                     && NotificationDedup.isDuplicateOfLocal(context, appId, title, message)) {
                 Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(local-duplicate)"
                         + "(uid=" + uid + ", titleLen=" + length(title)
@@ -356,7 +373,7 @@ final class ObserveHooks {
                 return null;
             }
 
-            if (BridgeConfig.ENABLE_DEDUP && dedupEnabled) {
+            if (BridgeConfig.ENABLE_DEDUP && dedupActive) {
                 String fingerprint = NotificationDedup.fingerprint(deviceId, appId, uid, date,
                         title, subtitle, message, messageType, verifyCode,
                         positiveLabel, negativeLabel);

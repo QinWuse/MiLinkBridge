@@ -91,7 +91,9 @@ final class IconHooks {
                                     return icon;
                                 }
                             }
-                            Bitmap remote = IconStore.cachedOrFetch(context, appId, BridgeClient.getRegion());
+                            Bitmap remote = IconStore.getIcon(context, appId,
+                                    BridgeClient.getRegion(),
+                                    BridgeClient.isAutoIconEnabled(context));
                             if (remote != null) {
                                 Log.i(TAG, "[icon] " + appId + " -> appstore");
                                 return remote;
