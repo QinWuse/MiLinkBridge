@@ -49,7 +49,7 @@
 | 通知历史记录 | 记录每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多保留最近 300 条，支持清空 |
 | 运行状态提示 | 蓝色状态卡片显示模块激活、iPhone 连接、Hook 装载情况，点击弹出完整状态详情与操作建议 |
 | 深色模式 | 跟随系统 / 浅色 / 深色三档切换，偏好持久保存，完整适配深色配色 |
-| HyperOS 风格界面 | 纯 Java 自绘、渐变卡片、圆角列表与胶囊开关，无第三方 UI 依赖 |
+| HyperOS 风格界面 | 基于 Jetpack Compose 与 Miuix 组件库重建：玻璃顶栏、`miuix-glass` OS4 玻璃材质状态卡与分段标签、圆角卡片与原生胶囊开关，设置页和通知历史页均为 Compose |
 | 防止回环 | 小米互联服务自身展示的镜像通知不会被再次外发 |
 | 重复通知去重 | 展示前做两层比对：① 与小米本机近期通知比对（同应用、标题/正文归一化 + 字符 bigram 相似度，兼容“新消息：”前缀差异）；② 对已展示过的通知按设备、应用、通知 UID、日期与正文等字段生成 SHA-256 指纹并持久化保存。命中任一层就跳过，不重复展示也不写入历史。应用首页「通用 › 通知去重」开关可随时开启或关闭该功能（默认开启） |
 | 重启重推静默 / 调试模式 | 按 iPhone 通知的原始时间戳过滤历史旧通知：MiLink 在服务重启或蓝牙重连后重推的旧通知（原始时间超过 2 分钟）默认被静默跳过，不再成批刷屏；打开「通用 › 调试模式」后则可重新展示全部通知并跳过去重，仅用于调试 |
@@ -136,13 +136,15 @@
 
 ### 主界面
 
-- **顶部状态卡片**：模块激活状态、iPhone 连接状态、Hook 装载情况、同步统计；点击弹出完整状态详情。
+- **顶部栏与状态卡片**：Miuix 玻璃顶栏（外观 / 更新 / 刷新）；下方玻璃状态卡片显示模块激活、iPhone 连接、Hook 装载与同步统计，点击弹出完整状态详情。
 - **外观**：右上角切换「跟随系统 / 浅色模式 / 深色模式」，偏好持久保存。
 - **应用**：列出所有出现过的 iPhone 应用，可单独开关是否同步到小米；关闭后新通知会被拦截，历史仍记录并标记「已拦截」。
-- **历史**：每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多 300 条，可清空。
+- **历史**：每条 iPhone 通知的应用、时间、标题、正文摘要与同步/拦截状态，最多展示最近 100 条（数据库保留 300 条），可清空。
 - **图标资源**（位于页面上方，通用开关之前）：自动拉取图标开关、手动拉取图标按钮（跳过已有图标）、App Store 地区选择器、自定义图标包导入/清除。
 - **通用**：通知去重、调试模式两个开关，以及后台保活方式选择（关闭 / Root 自动 / 手动设置）；通知去重开关下方附原理说明。
 - **更新**：标题栏「更新」按钮检查 GitHub Release 并提示新版本。
+
+界面使用 [Miuix](https://github.com/compose-miuix-ui/miuix)（Apache-2.0）的 `miuix-ui`、`miuix-glass`、`miuix-material`、`miuix-blur`、`miuix-squircle` 模块；顶部玻璃栏、状态卡片和分段标签采样页面渐变背景，呈现 HyperOS 4 柔光玻璃材质。
 
 ### App Store 地区
 
@@ -228,7 +230,7 @@ adb shell svc bluetooth disable && sleep 3 && adb shell svc bluetooth enable
 
 ## 构建
 
-环境：JDK 17、Android SDK Platform 36、Build-Tools 36。
+环境：JDK 17、Android SDK Platform 37.2、Build-Tools 36.0.0；构建工具链为 Gradle 9.9.4、Android Gradle Plugin 9.5.3、Kotlin 2.5.0 与 Compose 编译器插件 2.5.0（首次构建需联网下载 Gradle 与 Maven 依赖，包括 Miuix `0.9.5-rc06`）。
 
 ```bash
 # 在项目根目录创建 local.properties，指向本机 Android SDK
@@ -302,13 +304,12 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 ```
 MiLinkBridge/
 ├── app/
-│   ├── build.gradle.kts                        AGP / compileSdk 36 / 版本配置
+│   ├── build.gradle.kts                        AGP 9.5.3 / compileSdk 37.2 / Miuix 依赖 / 版本配置
 │   └── src/main/
 │       ├── AndroidManifest.xml                 Provider 声明 + 界面
 │       ├── java/io/github/qinwuse/milinkbridge/
 │       │   ├── app/
-│       │   │   ├── MainActivity.java            HyperOS 风格主界面
-│       │   │   ├── HyperSwitch.java             自绘胶囊开关
+│       │   │   ├── MainActivity.kt              Compose + Miuix 主界面（设置页 / 历史页 / 弹窗）
 │       │   │   ├── RootKeepAlive.java           后台保活模式、Root 守护脚本
 │       │   │   ├── BootReceiver.java            开机后恢复保活
 │       │   │   └── UpdateChecker.java           GitHub Release 更新检查
@@ -326,7 +327,7 @@ MiLinkBridge/
 │       │       ├── NotificationDedup.java       去重指纹与相似度比对
 │       │       ├── ObserveHooks.java            IN/OUT 放行、应用开关与历史 Hook
 │       │       └── IconHooks.java               图标替换 Hook
-│       ├── res/                                 图标、布局、配色（含深色模式）
+│       ├── res/                                 图标与配色资源（含深色模式配色）
 │       └── resources/META-INF/xposed/           module.prop / scope.list / java_init.list
 ├── docs/
 │   ├── ARCHITECTURE.md                         逆向分析与 Hook 设计

@@ -96,7 +96,7 @@ NotifTransListenerService.onNotificationPosted(sbn)
 
 ## 4. 界面
 
-管理界面采用 HyperOS 风格：标题栏、蓝紫渐变状态卡片（设备名与今日同步 / 记录应用 / 已拦截统计）、分段标签（应用开关 / 通知历史）、白色圆角卡片列表与自绘 `HyperSwitch` 胶囊开关。应用行与历史行复用 `icon` 包下的图标解析逻辑：已安装应用取本地图标，未安装应用取 App Store 缓存图标或文字徽标。
+管理界面采用 Jetpack Compose + Miuix（`top.yukonga.miuix.kmp`）重建，目标为 HyperOS 4 风格与 `miuix-glass` OS4 玻璃材质：`GlassTopAppBar` 顶栏（外观 / 更新 / 刷新）、`glassPanel` 玻璃状态卡（设备名与今日同步 / 记录应用 / 已拦截统计）、`GlassSegmentedTabRow` 玻璃分段标签（应用开关 / 通知历史）、Miuix `Card` 圆角卡片列表与 `Switch` 胶囊开关，弹窗使用 `OverlayDialog`；页面底部以径向渐变作为 `layerBackdrop` 采样源。所有开关、历史与状态仍通过 `data` 包的本地 ContentProvider 读写。应用行与历史行复用 `icon` 包下的图标解析逻辑：已安装应用取本地图标，未安装应用取 App Store 缓存图标或文字徽标。
 
 ## 5. 稳定性约定
 
