@@ -90,6 +90,12 @@ public final class BridgeContract {
     /** JSON key holding whether missing app icons are fetched automatically (default true). */
     public static final String KEY_AUTO_ICON = "autoIcon";
 
+    /** JSON key holding the custom "from <name>" label shown on mirrored iPhone notifications (empty = real device name). */
+    public static final String KEY_FROM_NAME = "fromName";
+
+    /** JSON key holding the experimental flip-phone auto inner-screen mirroring switch (default false). */
+    public static final String KEY_FLIP_AUTO_INNER = "flipAutoInner";
+
     public static final String DEFAULT_REGION = "cn";
 
     public static final int MAX_HISTORY = 300;

@@ -43,6 +43,8 @@ final class BridgeClient {
     private static volatile boolean dedupEnabled = true;
     private static volatile boolean debugRepushEnabled = false;
     private static volatile boolean autoIconEnabled = true;
+    private static volatile String fromName = "";
+    private static volatile boolean flipAutoInnerEnabled = false;
     private static volatile long configLoadedAt;
     private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
 
@@ -155,6 +157,27 @@ final class BridgeClient {
     static boolean isAutoIconEnabled(Context context) {
         refreshConfigIfStale(context);
         return autoIconEnabled;
+    }
+
+    /**
+     * Custom label replacing the iPhone device name in notification titles
+     * ("… | iPhone") and "来自 iPhone" subtitles. Empty means use the real name.
+     */
+    static String getFromName(Context context) {
+        refreshConfigIfStale(context);
+        String value = fromName;
+        return value == null ? "" : value;
+    }
+
+    /** Experimental: switch MIX Flip 2 to the inner screen while mirroring to iPhone (default false). */
+    static boolean isFlipAutoInnerEnabled(Context context) {
+        refreshConfigIfStale(context);
+        return flipAutoInnerEnabled;
+    }
+
+    /** Last Application context seen by the hook process, when available. */
+    static Context peekContext() {
+        return heartbeatContext;
     }
 
     private static void refreshConfigIfStale(Context context) {
@@ -319,6 +342,8 @@ final class BridgeClient {
             dedupEnabled = root.optBoolean(BridgeContract.KEY_DEDUP, true);
             debugRepushEnabled = root.optBoolean(BridgeContract.KEY_DEBUG_REPUSH, false);
             autoIconEnabled = root.optBoolean(BridgeContract.KEY_AUTO_ICON, true);
+            fromName = root.optString(BridgeContract.KEY_FROM_NAME, "").trim();
+            flipAutoInnerEnabled = root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false);
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return map;
             Iterator<String> keys = apps.keys();

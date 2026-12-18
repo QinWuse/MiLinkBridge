@@ -61,6 +61,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -84,6 +85,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -169,6 +171,9 @@ class MainActivity : ComponentActivity() {
     private var dedupEnabled by mutableStateOf(true)
     private var debugRepush by mutableStateOf(false)
     private var autoIconEnabled by mutableStateOf(true)
+    private var fromName by mutableStateOf("")
+    private var fromNameDraft by mutableStateOf("")
+    private var flipAutoInner by mutableStateOf(false)
     private var appStoreRegion by mutableStateOf(BridgeContract.DEFAULT_REGION)
     private var statusTitle by mutableStateOf("正在检测状态…")
     private var statusDetail by mutableStateOf("检查模块是否激活、互联服务是否安装")
@@ -296,6 +301,8 @@ class MainActivity : ComponentActivity() {
         dedupEnabled = true
         debugRepush = false
         autoIconEnabled = true
+        fromName = ""
+        flipAutoInner = false
         var apps: Set<String> = emptySet()
         try {
             contentResolver.query(BridgeContract.URI_CONFIG, null, null, null, null)?.use { cursor ->
@@ -307,6 +314,8 @@ class MainActivity : ComponentActivity() {
                         dedupEnabled = parsed.dedup
                         debugRepush = parsed.debugRepush
                         autoIconEnabled = parsed.autoIcon
+                        fromName = parsed.fromName
+                        flipAutoInner = parsed.flipAutoInner
                         apps = parsed.disabledApps
                     }
                 }
@@ -322,13 +331,15 @@ class MainActivity : ComponentActivity() {
         val dedup: Boolean,
         val debugRepush: Boolean,
         val autoIcon: Boolean,
+        val fromName: String,
+        val flipAutoInner: Boolean,
         val disabledApps: Set<String>
     )
 
     private fun parseConfig(json: String?): ParsedConfig {
         val defaults = ParsedConfig(
             IconStore.normalizeRegion(BridgeContract.DEFAULT_REGION),
-            true, false, true, emptySet()
+            true, false, true, "", false, emptySet()
         )
         if (json.isNullOrEmpty()) return defaults
         return try {
@@ -349,6 +360,8 @@ class MainActivity : ComponentActivity() {
                 root.optBoolean(BridgeContract.KEY_DEDUP, true),
                 root.optBoolean(BridgeContract.KEY_DEBUG_REPUSH, false),
                 root.optBoolean(BridgeContract.KEY_AUTO_ICON, true),
+                root.optString(BridgeContract.KEY_FROM_NAME, "").trim(),
+                root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false),
                 disabled
             )
         } catch (_: Throwable) {
@@ -366,6 +379,8 @@ class MainActivity : ComponentActivity() {
             root.put(BridgeContract.KEY_DEDUP, dedupEnabled)
             root.put(BridgeContract.KEY_DEBUG_REPUSH, debugRepush)
             root.put(BridgeContract.KEY_AUTO_ICON, autoIconEnabled)
+            root.put(BridgeContract.KEY_FROM_NAME, fromName)
+            root.put(BridgeContract.KEY_FLIP_AUTO_INNER, flipAutoInner)
             val values = ContentValues()
             values.put(BridgeContract.COL_JSON, root.toString())
             contentResolver.update(BridgeContract.URI_CONFIG, values, null, null)
@@ -821,6 +836,7 @@ class MainActivity : ComponentActivity() {
         data object Status : DialogState
         data object ClearCustomPack : DialogState
         data object ClearHistory : DialogState
+        data object FromName : DialogState
         data class Update(
             val title: String,
             val message: String,
@@ -1655,6 +1671,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        item(key = "title_notification_display") { SectionHeader("通知显示") }
+        item(key = "card_from_name") {
+            GlassCardBox(backdrop) {
+                SettingsNavRow(
+                    title = "「来自」显示的设备名称",
+                    summary = "自定义 iPhone 通知标题后缀与「来自 …」中显示的设备名称，例如改成 iPhone；留空则使用设备真实名称",
+                    value = if (fromName.isEmpty()) "跟随设备名称" else "来自 $fromName",
+                    onClick = {
+                        fromNameDraft = fromName
+                        dialog = DialogState.FromName
+                    }
+                )
+            }
+        }
+        item(key = "title_experimental") { SectionHeader("试验性功能") }
+        item(key = "card_flip_auto_inner") {
+            GlassCardBox(backdrop) {
+                SettingSwitchRow(
+                    title = "折叠时自动互通内屏桌面",
+                    summary = "MIX Flip 2 与 iPhone 互通桌面（妙享桌面）时，合盖状态下自动改用内屏桌面继续投屏，展开或断开后恢复",
+                    extra = "需在 LSPosed 中为本模块勾选「妙享桌面」作用域并重启妙享桌面；仅对折叠屏生效，实验性功能，可能增加耗电与发热。",
+                    checked = flipAutoInner,
+                    onCheckedChange = { checked ->
+                        flipAutoInner = checked
+                        saveConfig()
+                        toast(
+                            if (checked) "已开启：折叠时自动切换内屏桌面（请在 LSPosed 中勾选妙享桌面作用域）"
+                            else "已关闭折叠自动切换内屏桌面"
+                        )
+                    }
+                )
+            }
+        }
         item(key = "footer_settings") { FooterNote() }
     }
 
@@ -2390,6 +2439,67 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 )
+            }
+            DialogState.FromName -> GlassDialog(
+                title = "「来自」显示的设备名称",
+                summary = "修改后，新收到的 iPhone 通知标题后缀与「来自 …」提示会改用这里的名称；留空则使用设备真实名称。",
+                show = true,
+                backdrop = backdrop,
+                onDismissRequest = { dialog = null }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        BasicTextField(
+                            value = fromNameDraft,
+                            onValueChange = { if (it.length <= 24) fromNameDraft = it },
+                            singleLine = true,
+                            textStyle = MiuixTheme.textStyles.body1.copy(
+                                color = MiuixTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MiuixTheme.colorScheme.onSurface),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { innerTextField ->
+                                Box {
+                                    if (fromNameDraft.isEmpty()) {
+                                        Text(
+                                            text = "例如：iPhone（留空恢复默认）",
+                                            style = MiuixTheme.textStyles.body1,
+                                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val previewName = fromNameDraft.trim().ifEmpty { "iPhone 17 Pro Max" }
+                    Text(
+                        text = "预览：来自 $previewName  ·  通知标题后缀 | $previewName",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    DialogButtons(
+                        confirmText = "保存",
+                        onConfirm = {
+                            val value = fromNameDraft.trim()
+                            fromName = value
+                            saveConfig()
+                            dialog = null
+                            toast(
+                                if (value.isEmpty()) "已恢复使用设备真实名称"
+                                else "通知来源将显示为「来自 $value」"
+                            )
+                        }
+                    )
+                }
             }
             is DialogState.Update -> GlassDialog(
                 title = current.title,

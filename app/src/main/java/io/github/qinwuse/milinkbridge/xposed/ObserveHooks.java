@@ -40,7 +40,7 @@ import io.github.libxposed.api.XposedModule;
  */
 final class ObserveHooks {
     static final int OUT_HOOK_COUNT = 3;
-    static final int IN_HOOK_COUNT = 4;
+    static final int IN_HOOK_COUNT = 5;
     static final String TAG = "MiLinkBridge";
 
     private static final String OUT_HANDLER =
@@ -57,6 +57,8 @@ final class ObserveHooks {
             "com.xiaomi.dist.notification.handler.NotificationPresenter";
     private static final String NOTIFICATION_DATA =
             "com.xiaomi.dist.notification.handler.data.NotificationData";
+    private static final String SOURCE_DEVICE_INFO =
+            "com.xiaomi.dist.notification.handler.data.SourceDeviceInfo";
 
     private final XposedModule module;
 
@@ -78,6 +80,7 @@ final class ObserveHooks {
             ok += hooks.hookInValid(cl) ? 1 : 0;
             ok += hooks.hookInSubscribed(cl) ? 1 : 0;
             ok += hooks.hookInPresent(cl) ? 1 : 0;
+            ok += hooks.hookInDeviceAlias(cl) ? 1 : 0;
         }
         return ok;
     }
@@ -314,7 +317,7 @@ final class ObserveHooks {
                 negativeLabel = str(call(arg, "negativeActionLabel"));
                 Object source = call(arg, "sourceDeviceInfo");
                 if (source != null) {
-                    device = str(call(source, "deviceName"));
+                    device = rawDeviceName(source);
                     deviceId = str(call(source, "deviceId"));
                 }
                 Object uidValue = call(arg, "notificationUid");
@@ -401,6 +404,85 @@ final class ObserveHooks {
             }
             return result;
         });
+    }
+
+    /**
+     * Replaces the iPhone device name returned by {@code SourceDeviceInfo.deviceName()}
+     * with the user-configured "from" label. MiLink builds notification titles
+     * ("… | iPhone 17 Pro Max") and "来自 iPhone 17 Pro Max" subtitles from this getter.
+     */
+    private boolean hookInDeviceAlias(ClassLoader cl) {
+        try {
+            Method method = resolve(cl, SOURCE_DEVICE_INFO, "deviceName");
+            module.hook(method).intercept(chain -> {
+                Object result = chain.proceed();
+                if (result instanceof String real && !real.isEmpty()
+                        && BridgeConfig.looksLikeIphone(real)) {
+                    try {
+                        Context context = BridgeClient.peekContext();
+                        if (context == null) context = currentApplicationContext();
+                        if (context != null) {
+                            String alias = BridgeClient.getFromName(context);
+                            if (!alias.isEmpty()) {
+                                Log.i(TAG, "[IN-alias] deviceName=" + real + " -> " + alias);
+                                return alias;
+                            }
+                        }
+                    } catch (Throwable error) {
+                        Log.w(TAG, "[IN-alias] apply failed: " + error);
+                    }
+                }
+                return result;
+            });
+            Log.i(TAG, "[hook-ok] IN-alias -> " + SOURCE_DEVICE_INFO + "#deviceName");
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "[hook-fail] IN-alias -> " + SOURCE_DEVICE_INFO + "#deviceName : " + error, error);
+            return false;
+        }
+    }
+
+    /** Reads the real deviceName field directly so alias replacement does not leak into history. */
+    private static volatile Field sourceDeviceNameField;
+
+    private static String rawDeviceName(Object source) {
+        try {
+            Field field = sourceDeviceNameField;
+            if (field == null) {
+                Class<?> type = source.getClass();
+                while (type != null) {
+                    try {
+                        field = type.getDeclaredField("deviceName");
+                        field.setAccessible(true);
+                        sourceDeviceNameField = field;
+                        break;
+                    } catch (NoSuchFieldException ignored) {
+                        type = type.getSuperclass();
+                    }
+                }
+            }
+            if (field != null) {
+                Object value = field.get(source);
+                if (value instanceof String s) return s;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return str(call(source, "deviceName"));
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static Context currentApplicationContext() {
+        try {
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Method current = activityThread.getDeclaredMethod("currentApplication");
+            Object app = current.invoke(null);
+            return app instanceof Context ? (Context) app : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Object call(Object target, String methodName) throws Exception {

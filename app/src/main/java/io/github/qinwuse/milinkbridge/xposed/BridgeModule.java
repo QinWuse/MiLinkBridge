@@ -26,6 +26,7 @@ import io.github.libxposed.api.XposedModuleInterface;
 public final class BridgeModule extends XposedModule {
     private static final String TAG = "MiLinkBridge";
     private static final String TARGET_PACKAGE = "com.milink.service";
+    private static final String MIRROR_PACKAGE = "com.xiaomi.mirror";
 
     /**
      * Process matching is intentionally loose: HyperOS builds from different
@@ -44,6 +45,13 @@ public final class BridgeModule extends XposedModule {
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
         try {
             if (!param.isFirstPackage()) return;
+            if (MIRROR_PACKAGE.equals(param.getPackageName())) {
+                int installed = FlipMirrorHooks.install(this, param.getDefaultClassLoader());
+                Log.i(TAG, "mirror module loaded: process=" + Application.getProcessName()
+                        + ", hooks=" + installed + "/" + FlipMirrorHooks.HOOK_COUNT
+                        + ", version=" + BuildConfig.VERSION_NAME);
+                return;
+            }
             if (!TARGET_PACKAGE.equals(param.getPackageName())) return;
 
             String process = Application.getProcessName();
