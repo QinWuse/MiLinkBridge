@@ -52,9 +52,16 @@ jobs:
             echo "No release tag found"
             exit 1
           fi
-          APK=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -i '\.apk$' | head -n1)
+          # Release 发布事件可能早于 APK 上传完成，最多等待 10 分钟再退出
+          APK=""
+          for i in $(seq 1 40); do
+            APK=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name // ""' | grep -i '\.apk$' | head -n1 || true)
+            if [ -n "$APK" ]; then break; fi
+            echo "APK asset not uploaded yet (attempt $i/40), waiting 15s..."
+            sleep 15
+          done
           if [ -z "$APK" ]; then
-            echo "No APK asset found on release $TAG"
+            echo "No APK asset found on release $TAG after waiting"
             exit 1
           fi
           mkdir -p dist
