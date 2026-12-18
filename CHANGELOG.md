@@ -5,6 +5,8 @@
 ## [Unreleased]
 
 ### Changed
+- 界面按钮重新布局：移除玻璃顶栏右上角的「外观 / 更新 / 刷新」三个按钮；「外观模式」与「检查更新」移到「通用」开关区最底部，合并为可点选的两行卡片；「刷新」移到「按应用控制同步」列表开头的「刷新」行
+- 状态卡片已连接时的详情文案由「刚刚前更新」修正为「刚刚更新」
 - 设置页与通知历史页迁移到 Jetpack Compose：使用 Miuix（`miuix-ui` / `miuix-glass` / `miuix-material` / `miuix-blur` / `miuix-squircle` 0.9.5-rc06）重写界面，包含玻璃顶栏、`glassPanel` 玻璃状态卡、`GlassSegmentedTabRow` 分段标签、Miuix Card 与 Switch，以及 Miuix `OverlayDialog` 弹窗；移除旧 `activity_main.xml`、列表项布局与自绘 `HyperSwitch`
 - 构建工具链升级：Gradle 9.9.4、Android Gradle Plugin 9.5.3、Kotlin 2.5.0、Compose 编译器插件 2.5.0、compileSdk 37.2（Android 17）；APK 体积由约 237 KB 增至约 25 MB
 

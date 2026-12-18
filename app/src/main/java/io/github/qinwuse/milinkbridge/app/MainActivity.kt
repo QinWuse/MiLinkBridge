@@ -216,6 +216,11 @@ class MainActivity : ComponentActivity() {
         else -> ColorSchemeMode.System
     }
 
+    private fun themeLabel(value: String): String {
+        val index = THEME_VALUES.indexOf(value)
+        return if (index >= 0) THEME_NAMES[index] else THEME_NAMES[0]
+    }
+
     private fun toast(text: String, long: Boolean = false) {
         Toast.makeText(this, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
@@ -410,7 +415,9 @@ class MainActivity : ComponentActivity() {
             && !lastDevice.isNullOrEmpty()
         ) {
             title = "已连接 · $lastDevice"
-            detail = "模块运行中，iPhone 通知正在同步（${friendlyAge(now - lastNotif)}前更新）"
+            val age = friendlyAge(now - lastNotif)
+            val ageText = if (age == "刚刚") "刚刚更新" else "${age}前更新"
+            detail = "模块运行中，iPhone 通知正在同步（$ageText）"
             level = StatusLevel.OK
         } else {
             title = "模块已激活 · 等待 iPhone 通知"
@@ -805,28 +812,7 @@ class MainActivity : ComponentActivity() {
                         subtitle = "MiLink Bridge · v${BuildConfig.VERSION_NAME}",
                         expandable = false,
                         backdrop = backdrop,
-                        isContentScrolled = listState.canScrollBackward,
-                        actions = {
-                            TextButton(
-                                text = "外观",
-                                onClick = { dialog = DialogState.Theme },
-                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                            )
-                            TextButton(
-                                text = if (updateChecking) "检查中…" else "更新",
-                                onClick = { checkForUpdate() },
-                                enabled = !updateChecking,
-                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                            )
-                            TextButton(
-                                text = "刷新",
-                                onClick = {
-                                    loadData()
-                                    toast("已刷新")
-                                },
-                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                            )
-                        }
+                        isContentScrolled = listState.canScrollBackward
                     )
                 }
             ) { innerPadding ->
@@ -1254,7 +1240,98 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        item(key = "card_actions") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 24.dp,
+                insideMargin = PaddingValues(0.dp)
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { dialog = DialogState.Theme }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "外观模式",
+                                style = MiuixTheme.textStyles.headline2,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "跟随系统 / 浅色模式 / 深色模式，当前：${themeLabel(themeMode)}",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SelectorChip("${themeLabel(themeMode)} ▾")
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !updateChecking) { checkForUpdate() }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "检查更新",
+                                style = MiuixTheme.textStyles.headline2,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "当前版本 v${BuildConfig.VERSION_NAME}，从 GitHub Releases 获取最新版本",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SelectorChip(if (updateChecking) "检查中…" else "检查 ▾")
+                    }
+                }
+            }
+        }
         item(key = "title_apps") { SectionHeader("按应用控制同步") }
+        item(key = "card_refresh") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 24.dp,
+                insideMargin = PaddingValues(0.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            loadData()
+                            toast("已刷新")
+                        }
+                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "刷新",
+                            style = MiuixTheme.textStyles.headline2,
+                            color = MiuixTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "重新读取通知历史、应用开关与运行状态",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    SelectorChip("立即刷新 ▾")
+                }
+            }
+        }
         val stats = buildAppStats(history)
         if (stats.isEmpty()) {
             item(key = "empty_apps") {
