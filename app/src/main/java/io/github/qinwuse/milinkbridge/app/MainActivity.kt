@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.database.ContentObserver
 import android.database.Cursor
 import android.graphics.Bitmap
@@ -20,48 +21,72 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -74,10 +99,11 @@ import io.github.qinwuse.milinkbridge.data.BridgeContract
 import io.github.qinwuse.milinkbridge.icon.AppIconResolver
 import io.github.qinwuse.milinkbridge.icon.IconPackImporter
 import io.github.qinwuse.milinkbridge.icon.IconStore
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Switch
@@ -86,14 +112,13 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
+import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.GlassDefaults
 import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
 import top.yukonga.miuix.kmp.material.GlassMaterials
 import top.yukonga.miuix.kmp.material.GlassShape
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -125,7 +150,8 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------------ ui state
 
-    private var selectedTab by mutableStateOf(0)
+    /** 0 = 设置, 1 = 应用开关, 2 = 通知历史. Defaults to the middle tab. */
+    private var selectedTab by mutableStateOf(1)
     private var history by mutableStateOf<List<HistoryItem>>(emptyList())
     private var iconTick by mutableIntStateOf(0)
     private var disabledApps by mutableStateOf<Set<String>>(emptySet())
@@ -138,6 +164,8 @@ class MainActivity : ComponentActivity() {
     private var statusLevel by mutableStateOf(StatusLevel.WARN)
     private var statusDetailFull by mutableStateOf("")
     private var themeMode by mutableStateOf(THEME_SYSTEM)
+    private var dockShowLabels by mutableStateOf(true)
+    private var lockPortrait by mutableStateOf(true)
     private var keepAliveMode by mutableStateOf(RootKeepAlive.MODE_OFF)
     private var pullingIcons by mutableStateOf(false)
     private var pullProgress by mutableStateOf(0)
@@ -167,6 +195,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         keepAliveMode = RootKeepAlive.getMode(this)
         themeMode = prefs().getString(KEY_THEME, THEME_SYSTEM) ?: THEME_SYSTEM
+        dockShowLabels = prefs().getBoolean(KEY_DOCK_LABELS, true)
+        lockPortrait = prefs().getBoolean(KEY_LOCK_PORTRAIT, true)
+        applyOrientation()
         setContent {
             val controller = remember(themeMode) { ThemeController(themeModeFor(themeMode)) }
             MiuixTheme(controller = controller) {
@@ -209,6 +240,14 @@ class MainActivity : ComponentActivity() {
 
     private fun prefs(): SharedPreferences =
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun applyOrientation() {
+        requestedOrientation = if (lockPortrait) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
 
     private fun themeModeFor(value: String): ColorSchemeMode = when (value) {
         THEME_LIGHT -> ColorSchemeMode.Light
@@ -798,58 +837,337 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun DashboardScreen() {
-        val backdrop = rememberLayerBackdrop()
+        val bgBackdrop = rememberLayerBackdrop()
+        val pageBackdrop = rememberLayerBackdrop()
         val listState = rememberLazyListState()
+        var topBarHeightPx by remember { mutableIntStateOf(0) }
+        val density = LocalDensity.current
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val configuration = LocalConfiguration.current
+        val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
+
+        LaunchedEffect(selectedTab) {
+            listState.scrollToItem(0)
+        }
+
+        // Transparent root Scaffold only hosts Miuix dialogs (GlassDialog needs a root Scaffold);
+        // its insets padding is intentionally ignored so content can scroll under the glass top bar.
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        ) { _ ->
         Box(modifier = Modifier.fillMaxSize()) {
-            PageBackground(backdrop)
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                topBar = {
-                    GlassTopAppBar(
-                        title = "通知互联",
-                        subtitle = "MiLink Bridge · v${BuildConfig.VERSION_NAME}",
-                        expandable = false,
-                        backdrop = backdrop,
-                        isContentScrolled = listState.canScrollBackward
-                    )
-                }
-            ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize()) {
-                    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = innerPadding.calculateTopPadding()),
-                        contentPadding = PaddingValues(
-                            start = 18.dp,
-                            end = 18.dp,
-                            top = 8.dp,
-                            bottom = navBottom + 30.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        item(key = "hero") { HeroCard(backdrop) }
-                        item(key = "tabs") {
-                            GlassSegmentedTabRow(
-                                tabs = listOf("应用开关", "通知历史"),
-                                selectedIndex = selectedTab,
-                                onSelect = { selectedTab = it },
-                                backdrop = backdrop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp, bottom = 2.dp)
-                            )
-                        }
-                        if (selectedTab == 0) {
-                            appsTabContent()
-                        } else {
-                            historyTabContent()
-                        }
+            // Everything in this layer is sampled by the glass dock and the progressive top bar.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(pageBackdrop)
+            ) {
+                PageBackground(bgBackdrop)
+                val topPad = with(density) { topBarHeightPx.toDp() }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = if (isLandscape) 98.dp else 18.dp,
+                        end = 18.dp,
+                        top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
+                        bottom = if (isLandscape) navBottom + 24.dp else navBottom + 104.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "hero") { HeroCard(bgBackdrop) }
+                    when (selectedTab) {
+                        0 -> settingsTabContent(bgBackdrop)
+                        1 -> appsTabContent(bgBackdrop)
+                        else -> historyTabContent(bgBackdrop)
                     }
-                    AppDialogHost()
+                }
+            }
+            GlassTopAppBar(
+                title = "通知互联",
+                subtitle = "MiLink Bridge · v${BuildConfig.VERSION_NAME}",
+                expandable = false,
+                progressiveBlur = true,
+                backdrop = pageBackdrop,
+                isContentScrolled = listState.canScrollBackward,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .onSizeChanged { topBarHeightPx = it.height }
+            )
+            FloatingDock(
+                backdrop = pageBackdrop,
+                selectedIndex = selectedTab,
+                showLabels = dockShowLabels,
+                vertical = isLandscape,
+                onSelect = { selectedTab = it },
+                modifier = if (isLandscape) {
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Start))
+                        .padding(start = 10.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = navBottom + 10.dp)
+                }
+            )
+            AppDialogHost(pageBackdrop)
+        }
+        }
+    }
+
+@Composable
+    private fun FloatingDock(
+        backdrop: LayerBackdrop,
+        selectedIndex: Int,
+        showLabels: Boolean,
+        vertical: Boolean,
+        onSelect: (Int) -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
+        val accent = if (isDark) Color(0xFF7EA9FF) else Color(0xFF3482FF)
+        val onSurface = MiuixTheme.colorScheme.onSurface
+        val shape = remember { GlassShape(32.dp) }
+        val scope = rememberCoroutineScope()
+        val indicatorStart = remember { Animatable(0f) }
+        val indicatorEnd = remember { Animatable(0f) }
+        var indicatorReady by remember { mutableStateOf(false) }
+        val itemBounds = remember { arrayOfNulls<Rect>(DOCK_TABS.size) }
+        var boundsTick by remember { mutableIntStateOf(0) }
+        var dragging by remember { mutableStateOf(false) }
+        var hoverIndex by remember { mutableIntStateOf(selectedIndex) }
+        val dragStart = remember { mutableFloatStateOf(0f) }
+        val dragEnd = remember { mutableFloatStateOf(0f) }
+        val indicatorSpring = remember {
+            spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
+        }
+
+        fun axisStart(rect: Rect): Float = if (vertical) rect.top else rect.left
+        fun axisEnd(rect: Rect): Float = if (vertical) rect.bottom else rect.right
+        fun axisCenter(rect: Rect): Float = (axisStart(rect) + axisEnd(rect)) / 2f
+
+        LaunchedEffect(selectedIndex, boundsTick, vertical) {
+            val target = itemBounds.getOrNull(selectedIndex) ?: return@LaunchedEffect
+            if (!indicatorReady) {
+                indicatorStart.snapTo(axisStart(target))
+                indicatorEnd.snapTo(axisEnd(target))
+                indicatorReady = true
+            } else {
+                coroutineScope {
+                    launch { indicatorStart.animateTo(axisStart(target), indicatorSpring) }
+                    launch { indicatorEnd.animateTo(axisEnd(target), indicatorSpring) }
+                }
+            }
+        }
+
+        val containerModifier = modifier
+            .glassPanel(
+                backdrop = backdrop,
+                shape = shape,
+                style = GlassDefaults.style(isDark),
+                material = GlassMaterials.puredThinGlass(isDark),
+                stroke = GlassEdgeStrokes.forTheme(isDark),
+                shading = true
+            )
+            .clip(shape)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .drawBehind {
+                if (!indicatorReady) return@drawBehind
+                val start = if (dragging) dragStart.floatValue else indicatorStart.value
+                val end = if (dragging) dragEnd.floatValue else indicatorEnd.value
+                if (end > start) {
+                    if (vertical) {
+                        drawRoundRect(
+                            color = accent.copy(alpha = if (dragging) 0.24f else 0.16f),
+                            topLeft = Offset(0f, start),
+                            size = Size(size.width, end - start),
+                            cornerRadius = CornerRadius(size.width / 2f, size.width / 2f)
+                        )
+                    } else {
+                        drawRoundRect(
+                            color = accent.copy(alpha = if (dragging) 0.24f else 0.16f),
+                            topLeft = Offset(start, 0f),
+                            size = Size(end - start, size.height),
+                            cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                        )
+                    }
+                }
+            }
+            .pointerInput(vertical) {
+                detectDragGestures(
+                    onDragStart = {
+                        if (indicatorReady) {
+                            dragging = true
+                            hoverIndex = selectedIndex
+                            dragStart.floatValue = indicatorStart.value
+                            dragEnd.floatValue = indicatorEnd.value
+                        }
+                    },
+                    onDragCancel = {
+                        if (dragging) {
+                            dragging = false
+                            val target = itemBounds.getOrNull(hoverIndex)
+                            scope.launch {
+                                indicatorStart.snapTo(dragStart.floatValue)
+                                indicatorEnd.snapTo(dragEnd.floatValue)
+                                if (hoverIndex != selectedIndex) onSelect(hoverIndex)
+                                else if (target != null) {
+                                    coroutineScope {
+                                        launch { indicatorStart.animateTo(axisStart(target), indicatorSpring) }
+                                        launch { indicatorEnd.animateTo(axisEnd(target), indicatorSpring) }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        if (dragging) {
+                            val target = hoverIndex
+                            dragging = false
+                            scope.launch {
+                                indicatorStart.snapTo(dragStart.floatValue)
+                                indicatorEnd.snapTo(dragEnd.floatValue)
+                                val bounds = itemBounds.getOrNull(target)
+                                if (target != selectedIndex) {
+                                    onSelect(target)
+                                } else if (bounds != null) {
+                                    coroutineScope {
+                                        launch { indicatorStart.animateTo(axisStart(bounds), indicatorSpring) }
+                                        launch { indicatorEnd.animateTo(axisEnd(bounds), indicatorSpring) }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (!dragging) return@detectDragGestures
+                        change.consume()
+                        val first = itemBounds.firstOrNull { it != null } ?: return@detectDragGestures
+                        val last = itemBounds.lastOrNull { it != null } ?: return@detectDragGestures
+                        val span = dragEnd.floatValue - dragStart.floatValue
+                        val delta = if (vertical) dragAmount.y else dragAmount.x
+                        val minStart = axisStart(first)
+                        val maxStart = (axisEnd(last) - span).coerceAtLeast(minStart)
+                        val nextStart = (dragStart.floatValue + delta).coerceIn(minStart, maxStart)
+                        dragStart.floatValue = nextStart
+                        dragEnd.floatValue = nextStart + span
+                        val center = nextStart + span / 2f
+                        var best = 0
+                        var bestDist = Float.MAX_VALUE
+                        itemBounds.forEachIndexed { index, rect ->
+                            if (rect != null) {
+                                val dist = kotlin.math.abs(center - axisCenter(rect))
+                                if (dist < bestDist) {
+                                    bestDist = dist
+                                    best = index
+                                }
+                            }
+                        }
+                        hoverIndex = best
+                    }
+                )
+            }
+
+        val dockItems: @Composable () -> Unit = {
+            val activeIndex = if (dragging) hoverIndex else selectedIndex
+            DOCK_TABS.forEachIndexed { index, label ->
+                val selected = index == activeIndex
+                val tint = if (selected) accent else onSurface.copy(alpha = 0.62f)
+                Column(
+                    modifier = Modifier
+                        .onGloballyPositioned { coords ->
+                            val rect = coords.boundsInParent()
+                            if (itemBounds[index] != rect) {
+                                itemBounds[index] = rect
+                                boundsTick++
+                            }
+                        }
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable { onSelect(index) }
+                        .padding(horizontal = 18.dp, vertical = if (showLabels) 7.dp else 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    DockGlyph(
+                        index = index,
+                        color = tint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (showLabels) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = label,
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = tint,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        if (vertical) {
+            Column(
+                modifier = containerModifier,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                dockItems()
+            }
+        } else {
+            Row(
+                modifier = containerModifier,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                dockItems()
+            }
+        }
+    }
+
+    @Composable
+    private fun DockGlyph(index: Int, color: Color, modifier: Modifier = Modifier) {
+        Canvas(modifier = modifier) {
+            val unit = size.minDimension / 24f
+            when (index) {
+                0 -> {
+                    // 设置：三条滑杆
+                    val stroke = 2f * unit
+                    val ys = floatArrayOf(6f, 12f, 18f)
+                    val knobs = floatArrayOf(8f, 16f, 10f)
+                    for (i in 0..2) {
+                        val y = ys[i] * unit
+                        drawLine(color, Offset(3f * unit, y), Offset(21f * unit, y), strokeWidth = stroke, cap = StrokeCap.Round)
+                        drawCircle(color, radius = 2.6f * unit, center = Offset(knobs[i] * unit, y))
+                    }
+                }
+                1 -> {
+                    // 应用开关：四宫格
+                    val side = 7.4f * unit
+                    val radius = CornerRadius(2.2f * unit, 2.2f * unit)
+                    drawRoundRect(color, Offset(3f * unit, 3f * unit), Size(side, side), radius)
+                    drawRoundRect(color, Offset(13.6f * unit, 3f * unit), Size(side, side), radius)
+                    drawRoundRect(color, Offset(3f * unit, 13.6f * unit), Size(side, side), radius)
+                    drawRoundRect(color, Offset(13.6f * unit, 13.6f * unit), Size(side, side), radius)
+                }
+                else -> {
+                    // 通知历史：时钟
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    drawCircle(color, radius = 8.6f * unit, center = center, style = Stroke(width = 2f * unit))
+                    drawLine(
+                        color,
+                        center,
+                        Offset(center.x, center.y - 5f * unit),
+                        strokeWidth = 2f * unit,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color,
+                        center,
+                        Offset(center.x + 3.4f * unit, center.y + 1.8f * unit),
+                        strokeWidth = 2f * unit,
+                        cap = StrokeCap.Round
+                    )
                 }
             }
         }
@@ -1048,14 +1366,10 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------------- lazy tabs
 
-    private fun LazyListScope.appsTabContent() {
+    private fun LazyListScope.settingsTabContent(backdrop: LayerBackdrop) {
         item(key = "title_icons") { SectionHeader("图标资源") }
         item(key = "card_store_icons") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp)
-            ) {
+            GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                         Text(
@@ -1117,11 +1431,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         item(key = "card_custom_pack") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp)
-            ) {
+            GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
                     Text(
                         text = "自定义图标包",
@@ -1169,11 +1479,7 @@ class MainActivity : ComponentActivity() {
         }
         item(key = "title_general") { SectionHeader("通用") }
         item(key = "card_dedup") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp)
-            ) {
+            GlassCardBox(backdrop) {
                 SettingSwitchRow(
                     title = "通知去重",
                     summary = "跳过与小米本机已有通知相同、或重复重推的 iPhone 镜像通知",
@@ -1188,11 +1494,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         item(key = "card_debug") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp)
-            ) {
+            GlassCardBox(backdrop) {
                 SettingSwitchRow(
                     title = "调试模式",
                     summary = "服务重启或蓝牙重连后重新展示 iPhone 当前的全部通知，并跳过所有去重。仅用于调试，日常使用建议关闭",
@@ -1210,11 +1512,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         item(key = "card_keepalive") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp)
-            ) {
+            GlassCardBox(backdrop) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1240,12 +1538,36 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        item(key = "card_dock_labels") {
+            GlassCardBox(backdrop) {
+                SettingSwitchRow(
+                    title = "显示导航栏文字",
+                    summary = "在底部 Dock 栏图标下方显示「设置 / 应用开关 / 通知历史」文字；关闭后只显示图标",
+                    checked = dockShowLabels,
+                    onCheckedChange = { checked ->
+                        dockShowLabels = checked
+                        prefs().edit().putBoolean(KEY_DOCK_LABELS, checked).apply()
+                    }
+                )
+            }
+        }
+        item(key = "card_lock_portrait") {
+            GlassCardBox(backdrop) {
+                SettingSwitchRow(
+                    title = "锁定竖屏",
+                    summary = "使用本应用时禁止自动旋转为横屏；关闭后跟随系统自动旋转，横屏时 Dock 栏会停靠在屏幕左侧",
+                    checked = lockPortrait,
+                    onCheckedChange = { checked ->
+                        lockPortrait = checked
+                        prefs().edit().putBoolean(KEY_LOCK_PORTRAIT, checked).apply()
+                        applyOrientation()
+                        toast(if (checked) "已锁定竖屏" else "已允许自动旋转")
+                    }
+                )
+            }
+        }
         item(key = "card_actions") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp)
-            ) {
+            GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     Row(
                         modifier = Modifier
@@ -1292,54 +1614,25 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         Spacer(Modifier.width(12.dp))
-                        SelectorChip(if (updateChecking) "检查中…" else "检查 ▾")
+                        SelectorChip(if (updateChecking) "检查中…" else "检查")
                     }
                 }
             }
         }
-        item(key = "title_apps") { SectionHeader("按应用控制同步") }
-        item(key = "card_refresh") {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            loadData()
-                            toast("已刷新")
-                        }
-                        .padding(horizontal = 18.dp, vertical = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "刷新",
-                            style = MiuixTheme.textStyles.headline2,
-                            color = MiuixTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "重新读取通知历史、应用开关与运行状态",
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    SelectorChip("立即刷新 ▾")
-                }
+        item(key = "footer_settings") { FooterNote() }
+    }
+
+    private fun LazyListScope.appsTabContent(backdrop: LayerBackdrop) {
+        item(key = "title_apps") {
+            SectionHeaderWithAction("按应用控制同步", "刷新") {
+                loadData()
+                toast("已刷新")
             }
         }
         val stats = buildAppStats(history)
         if (stats.isEmpty()) {
             item(key = "empty_apps") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 24.dp,
-                    insideMargin = PaddingValues(0.dp)
-                ) {
+                GlassCardBox(backdrop) {
                     EmptyHint("还没有来自 iPhone 的通知\n在 iPhone 上触发任意应用通知后，这里会出现对应的应用开关")
                 }
             }
@@ -1348,11 +1641,7 @@ class MainActivity : ComponentActivity() {
                 val tick = iconTick
                 val themeRegion = appStoreRegion
                 val packCount = customPackCount
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 24.dp,
-                    insideMargin = PaddingValues(0.dp)
-                ) {
+                GlassCardBox(backdrop) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
                         stats.forEachIndexed { index, stat ->
                             if (index > 0) {
@@ -1400,35 +1689,16 @@ class MainActivity : ComponentActivity() {
         item(key = "footer_apps") { FooterNote() }
     }
 
-    private fun LazyListScope.historyTabContent() {
+    private fun LazyListScope.historyTabContent(backdrop: LayerBackdrop) {
         item(key = "history_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 4.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "iPhone 通知记录",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    text = "清空记录",
-                    onClick = { dialog = DialogState.ClearHistory },
-                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                )
+            SectionHeaderWithAction("iPhone 通知记录", "清空记录") {
+                dialog = DialogState.ClearHistory
             }
         }
         val shown = history.take(100)
         if (shown.isEmpty()) {
             item(key = "history_empty") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 24.dp,
-                    insideMargin = PaddingValues(0.dp)
-                ) {
+                GlassCardBox(backdrop) {
                     EmptyHint("暂时没有通知记录\n收到 iPhone 通知后会自动记录在这里，最多保留最近 300 条")
                 }
             }
@@ -1437,11 +1707,7 @@ class MainActivity : ComponentActivity() {
                 val tick = iconTick
                 val themeRegion = appStoreRegion
                 val packCount = customPackCount
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 24.dp,
-                    insideMargin = PaddingValues(0.dp)
-                ) {
+                GlassCardBox(backdrop) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
                         shown.forEachIndexed { index, item ->
                             if (index > 0) {
@@ -1478,6 +1744,76 @@ class MainActivity : ComponentActivity() {
             style = MiuixTheme.textStyles.footnote1,
             color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
             modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 1.dp)
+        )
+    }
+
+    @Composable
+    private fun SectionHeaderWithAction(
+        text: String,
+        actionText: String,
+        actionEnabled: Boolean = true,
+        onAction: () -> Unit
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = text,
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                modifier = Modifier.weight(1f)
+            )
+            PillAction(text = actionText, onClick = onAction, enabled = actionEnabled)
+        }
+    }
+
+    @Composable
+    private fun chipAccent(): Color = if (MiuixTheme.colorScheme.background.luminance() < 0.5f) {
+        Color(0xFF7EA9FF)
+    } else {
+        Color(0xFF3482FF)
+    }
+
+    @Composable
+    private fun PillAction(text: String, onClick: () -> Unit, enabled: Boolean = true) {
+        val accent = chipAccent()
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.copy(alpha = if (enabled) 0.12f else 0.06f))
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(horizontal = 11.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = text,
+                style = MiuixTheme.textStyles.footnote1,
+                color = accent.copy(alpha = if (enabled) 1f else 0.45f),
+                maxLines = 1
+            )
+        }
+    }
+
+    /** 柔光玻璃卡片：每张卡片都是一块采样页面背景的玻璃材质。 */
+    @Composable
+    private fun GlassCardBox(backdrop: LayerBackdrop, content: @Composable ColumnScope.() -> Unit) {
+        val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
+        val shape = remember { GlassShape(24.dp) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassPanel(
+                    backdrop = backdrop,
+                    shape = shape,
+                    style = GlassDefaults.style(isDark),
+                    material = GlassMaterials.puredThinGlass(isDark),
+                    stroke = GlassEdgeStrokes.forTheme(isDark),
+                    shading = true
+                )
+                .clip(shape),
+            content = content
         )
     }
 
@@ -1707,10 +2043,11 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------- dialogs
 
     @Composable
-    private fun AppDialogHost() {
+    private fun AppDialogHost(backdrop: LayerBackdrop) {
         val current = dialog ?: return
         when (current) {
             DialogState.Theme -> ChoiceDialog(
+                backdrop = backdrop,
                 title = "外观模式",
                 options = THEME_NAMES.toList(),
                 selectedIndex = THEME_VALUES.indexOf(themeMode).coerceAtLeast(0)
@@ -1722,6 +2059,7 @@ class MainActivity : ComponentActivity() {
                 toast("已切换：${THEME_NAMES[index]}")
             }
             DialogState.Region -> ChoiceDialog(
+                backdrop = backdrop,
                 title = "选择 App Store 地区",
                 options = REGION_NAMES.toList(),
                 selectedIndex = REGION_CODES.indexOf(appStoreRegion).coerceAtLeast(0)
@@ -1731,6 +2069,7 @@ class MainActivity : ComponentActivity() {
                 dialog = null
             }
             DialogState.KeepAlive -> ChoiceDialog(
+                backdrop = backdrop,
                 title = "后台保活方式",
                 options = listOf("关闭", "Root 自动保活", "手动设置（无需 Root）"),
                 selectedIndex = when (keepAliveMode) {
@@ -1747,7 +2086,7 @@ class MainActivity : ComponentActivity() {
                 dialog = null
                 selectKeepAliveMode(mode)
             }
-            DialogState.ManualKeepAlive -> OverlayDialog(
+            DialogState.ManualKeepAlive -> GlassDialog(
                 title = "手动设置后台保活",
                 summary = "无需 Root，按下面步骤在系统设置里手动允许后台运行：\n\n"
                         + "1. 打开「小米互联服务」的应用信息 → 省电策略 / 电池 → 设为「无限制」，自启动设为允许\n"
@@ -1756,6 +2095,7 @@ class MainActivity : ComponentActivity() {
                         + "4. 在最近任务里给它们加锁，避免被一键清理\n\n"
                         + "不同系统版本的菜单名称可能略有差异，也可以点下方按钮直接打开对应的应用信息页。",
                 show = true,
+                backdrop = backdrop,
                 onDismissRequest = { dialog = null }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -1787,10 +2127,11 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            DialogState.Status -> OverlayDialog(
+            DialogState.Status -> GlassDialog(
                 title = "运行状态",
                 summary = statusDetailFull.ifEmpty { "正在检测状态…" },
                 show = true,
+                backdrop = backdrop,
                 onDismissRequest = { dialog = null }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -1813,10 +2154,11 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            DialogState.ClearCustomPack -> OverlayDialog(
+            DialogState.ClearCustomPack -> GlassDialog(
                 title = "清除自定义图标包",
                 summary = "将删除已导入的 $customPackCount 个自定义图标，恢复使用已安装应用图标、缓存与在线图标。",
                 show = true,
+                backdrop = backdrop,
                 onDismissRequest = { dialog = null }
             ) {
                 DialogButtons(
@@ -1827,10 +2169,11 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
-            DialogState.ClearHistory -> OverlayDialog(
+            DialogState.ClearHistory -> GlassDialog(
                 title = "清空通知历史？",
                 summary = "将删除全部已记录的 iPhone 通知，应用开关不受影响。",
                 show = true,
+                backdrop = backdrop,
                 onDismissRequest = { dialog = null }
             ) {
                 DialogButtons(
@@ -1845,9 +2188,10 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
-            is DialogState.Update -> OverlayDialog(
+            is DialogState.Update -> GlassDialog(
                 title = current.title,
                 show = true,
+                backdrop = backdrop,
                 onDismissRequest = { dialog = null }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -1897,14 +2241,16 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ChoiceDialog(
+        backdrop: LayerBackdrop,
         title: String,
         options: List<String>,
         selectedIndex: Int,
         onSelect: (Int) -> Unit
     ) {
-        OverlayDialog(
+        GlassDialog(
             title = title,
             show = true,
+            backdrop = backdrop,
             onDismissRequest = { dialog = null }
         ) {
             Column(
@@ -1955,11 +2301,14 @@ class MainActivity : ComponentActivity() {
         private const val TAG = "MiLinkBridgeUI"
         private const val PREFS_NAME = "milinkbridge_ui"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_DOCK_LABELS = "dock_show_labels"
+        private const val KEY_LOCK_PORTRAIT = "lock_portrait"
         private const val THEME_SYSTEM = "system"
         private const val THEME_LIGHT = "light"
         private const val THEME_DARK = "dark"
         private val THEME_VALUES = arrayOf(THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
         private val THEME_NAMES = arrayOf("跟随系统", "浅色模式", "深色模式")
+        private val DOCK_TABS = listOf("设置", "应用开关", "通知历史")
 
         private const val MI_LINK_PACKAGE = "com.milink.service"
         private val REGION_CODES = arrayOf("cn", "hk", "tw", "us", "jp", "kr", "sg", "gb", "de", "fr")
