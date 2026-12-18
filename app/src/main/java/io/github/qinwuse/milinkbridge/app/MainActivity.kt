@@ -29,6 +29,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -83,6 +84,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -100,6 +102,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -176,6 +179,15 @@ class MainActivity : ComponentActivity() {
     private var fromName by mutableStateOf("")
     private var fromNameDraft by mutableStateOf("")
     private var flipAutoInner by mutableStateOf(false)
+    private var watchNotifyUnlock by mutableStateOf(false)
+    private var guardEnabled by mutableStateOf(false)
+    private var guardRestart by mutableStateOf(true)
+    private var guardBtToggle by mutableStateOf(false)
+    private var guardPauseCall by mutableStateOf(true)
+    private var guardNotifyModeIphone by mutableIntStateOf(0)
+    private var guardNotifyModeWatch by mutableIntStateOf(0)
+    private var guardWatch by mutableStateOf(false)
+    private var guardInterval by mutableIntStateOf(1)
     private var appStoreRegion by mutableStateOf(BridgeContract.DEFAULT_REGION)
     private var statusTitle by mutableStateOf("正在检测状态…")
     private var statusDetail by mutableStateOf("检查模块是否激活、互联服务是否安装")
@@ -183,7 +195,8 @@ class MainActivity : ComponentActivity() {
     private var heroLine2 by mutableStateOf("")
     private var heroLine3 by mutableStateOf("")
     private var heroLine4 by mutableStateOf("")
-    private var statusLevel by mutableStateOf(StatusLevel.WARN)
+    private var statusLevel by mutableStateOf(StatusLevel.ERROR)
+    private var iphoneLevel by mutableStateOf(StatusLevel.ERROR)
     private var statusDetailFull by mutableStateOf("")
     private var themeMode by mutableStateOf(THEME_SYSTEM)
     private var dockShowLabels by mutableStateOf(true)
@@ -197,6 +210,7 @@ class MainActivity : ComponentActivity() {
     private var updateChecking by mutableStateOf(false)
     private var dialog by mutableStateOf<DialogState?>(null)
     private var settingsSubPage by mutableStateOf<SettingsSubPage?>(null)
+    private var settingsSubPageReturn by mutableStateOf<SettingsSubPage?>(null)
     private var historyRangeMinutes by mutableIntStateOf(0)
     private var historyAppQuery by mutableStateOf("")
     private var historyCustomDraft by mutableStateOf("60")
@@ -238,6 +252,14 @@ class MainActivity : ComponentActivity() {
         historyRetentionForever = prefs().getBoolean(
             BridgeContract.PREF_HISTORY_RETENTION_FOREVER, false
         )
+        guardEnabled = LinkGuard.isEnabled(this)
+        guardRestart = LinkGuard.restartService(this)
+        guardBtToggle = LinkGuard.toggleBluetooth(this)
+        guardPauseCall = LinkGuard.pauseInCall(this)
+        guardNotifyModeIphone = LinkGuard.notifyModeIphone(this)
+        guardNotifyModeWatch = LinkGuard.notifyModeWatch(this)
+        guardWatch = LinkGuard.watchEnabled(this)
+        guardInterval = LinkGuard.intervalMinutes(this)
         applyOrientation()
         setContent {
             val controller = remember(themeMode) { ThemeController(themeModeFor(themeMode)) }
@@ -251,6 +273,8 @@ class MainActivity : ComponentActivity() {
         if (RootKeepAlive.MODE_ROOT == RootKeepAlive.getMode(this)) {
             RootKeepAlive.applyAsync(this, true, null)
         }
+        // 守护脚本随配置重建，保证开关变化后立即生效。
+        if (guardEnabled || guardWatch) LinkGuard.syncAsync(this)
         loadData()
         Log.i(TAG, "compose ui loaded theme=$themeMode prefsLightResource="
                 + resources.getColor(R.color.bg_page, null))
@@ -328,6 +352,7 @@ class MainActivity : ComponentActivity() {
         autoIconEnabled = true
         fromName = ""
         flipAutoInner = false
+        watchNotifyUnlock = false
         var apps: Set<String> = emptySet()
         try {
             contentResolver.query(BridgeContract.URI_CONFIG, null, null, null, null)?.use { cursor ->
@@ -341,6 +366,7 @@ class MainActivity : ComponentActivity() {
                         autoIconEnabled = parsed.autoIcon
                         fromName = parsed.fromName
                         flipAutoInner = parsed.flipAutoInner
+                        watchNotifyUnlock = parsed.watchNotifyUnlock
                         apps = parsed.disabledApps
                     }
                 }
@@ -358,13 +384,14 @@ class MainActivity : ComponentActivity() {
         val autoIcon: Boolean,
         val fromName: String,
         val flipAutoInner: Boolean,
+        val watchNotifyUnlock: Boolean,
         val disabledApps: Set<String>
     )
 
     private fun parseConfig(json: String?): ParsedConfig {
         val defaults = ParsedConfig(
             IconStore.normalizeRegion(BridgeContract.DEFAULT_REGION),
-            true, false, true, "", false, emptySet()
+            true, false, true, "", false, false, emptySet()
         )
         if (json.isNullOrEmpty()) return defaults
         return try {
@@ -387,6 +414,7 @@ class MainActivity : ComponentActivity() {
                 root.optBoolean(BridgeContract.KEY_AUTO_ICON, true),
                 root.optString(BridgeContract.KEY_FROM_NAME, "").trim(),
                 root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false),
+                root.optBoolean(BridgeContract.KEY_WATCH_NOTIFY_UNLOCK, false),
                 disabled
             )
         } catch (_: Throwable) {
@@ -421,6 +449,7 @@ class MainActivity : ComponentActivity() {
             root.put(BridgeContract.KEY_AUTO_ICON, autoIconEnabled)
             root.put(BridgeContract.KEY_FROM_NAME, fromName)
             root.put(BridgeContract.KEY_FLIP_AUTO_INNER, flipAutoInner)
+            root.put(BridgeContract.KEY_WATCH_NOTIFY_UNLOCK, watchNotifyUnlock)
             val values = ContentValues()
             values.put(BridgeContract.COL_JSON, root.toString())
             contentResolver.update(BridgeContract.URI_CONFIG, values, null, null)
@@ -511,44 +540,51 @@ class MainActivity : ComponentActivity() {
 
         val title: String
         var detail: String
-        val level: StatusLevel
         var line1: String
         var line2: String
         var line3: String
         val modelText = if (!lastDevice.isNullOrEmpty()) lastDevice else "未连接"
-        val line4 = modelText
+        var line4 = modelText
+        val moduleActive = installed && heartbeat >= 0
+                && now - heartbeat <= BridgeContract.HEARTBEAT_FRESH_MS
+
         if (!installed) {
             title = "未检测到小米互联服务"
             detail = "本机未安装「小米互联服务」，无法同步通知。该模块仅适用于小米 / 红米HyperOS设备。"
-            level = StatusLevel.ERROR
             line1 = "模块未激活"
             line2 = "未检测到小米互联服务"
             line3 = "更新时间：—"
-        } else if (heartbeat < 0 || now - heartbeat > BridgeContract.HEARTBEAT_FRESH_MS) {
+            statusLevel = StatusLevel.ERROR
+            iphoneLevel = StatusLevel.ERROR
+        } else if (!moduleActive) {
             title = "模块未激活"
             detail = "请在LSPosed中启用MiLink Bridge、勾选「小米互联服务」作用域，然后重启互联服务或手机。"
-            level = StatusLevel.ERROR
             line1 = "模块未激活"
             line2 = "请在LSPosed中启用并勾选作用域"
             line3 = "更新时间：—"
-        } else if (lastNotif > 0 && now - lastNotif <= BridgeContract.DEVICE_CONNECTED_MS
-            && !lastDevice.isNullOrEmpty()
-        ) {
-            title = "已连接 · $lastDevice"
-            val age = friendlyAge(now - lastNotif)
-            val ageText = if (age == "刚刚") "刚刚" else "${age}前"
-            detail = "模块运行中，iPhone通知正在同步（${if (age == "刚刚") "刚刚更新" else "${age}前更新"}）"
-            level = StatusLevel.OK
-            line1 = "模块运行中"
-            line2 = "iPhone通知正在同步"
-            line3 = "更新时间：$ageText"
+            statusLevel = StatusLevel.ERROR
+            iphoneLevel = StatusLevel.ERROR
         } else {
-            title = "模块已激活 · 等待iPhone通知"
-            detail = "模块运行中，但未检测到近期通知。请确认两台手机靠近、蓝牙已开启，且在iPhone上触发一条通知。"
-            level = StatusLevel.WARN
+            // 模块已激活：顶部模块灯保持绿色。
+            statusLevel = StatusLevel.OK
             line1 = "模块运行中"
-            line2 = "等待iPhone通知"
-            line3 = "更新时间：暂无"
+            if (!lastDevice.isNullOrEmpty()) {
+                val age = if (lastNotif > 0) friendlyAge(now - lastNotif) else "暂无"
+                val ageText = if (lastNotif > 0) (if (age == "刚刚") "刚刚" else "${age}前") else "暂无"
+                title = "已连接 · $lastDevice"
+                detail = "模块运行中，iPhone通知正在同步"
+                line2 = ""
+                line3 = "更新时间：$ageText"
+                line4 = "$lastDevice · 正在同步通知"
+                iphoneLevel = StatusLevel.OK
+            } else {
+                title = "模块已激活 · iPhone未连接"
+                detail = "模块运行中，但尚未连接过iPhone。请确认两台手机靠近、蓝牙已开启，并完成配对。"
+                line2 = ""
+                line3 = "更新时间：暂无"
+                line4 = "iPhone未连接"
+                iphoneLevel = StatusLevel.ERROR
+            }
         }
 
         val uiVersion = miLinkVersion()
@@ -562,7 +598,6 @@ class MainActivity : ComponentActivity() {
         heroLine2 = line2
         heroLine3 = line3
         heroLine4 = line4
-        statusLevel = level
         statusDetailFull = "$title\n\n$detail"
     }
 
@@ -936,7 +971,10 @@ class MainActivity : ComponentActivity() {
         THEME("外观模式", "跟随系统、浅色或深色外观"),
         REGION("App Store地区", "选择拉取官方图标使用的App Store地区"),
         KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式"),
-        EXPERIMENTAL("实验性功能", "")
+        GUARD_NOTIFY_IPHONE("iPhone 连接状态通知", ""),
+        GUARD_NOTIFY_WATCH("Apple Watch 连接状态通知", ""),
+        GUARD_INTERVAL("检测间隔", ""),
+        EXPERIMENTAL("实验性功能", "不保证生效")
     }
 
     private sealed interface DialogState {
@@ -954,6 +992,13 @@ class MainActivity : ComponentActivity() {
             val downloadUrl: String,
             val htmlUrl: String
         ) : DialogState
+    }
+
+    private fun notifyModeLabel(mode: Int): String = when (mode) {
+        1 -> "仅断开"
+        2 -> "仅恢复"
+        3 -> "都通知"
+        else -> "不通知"
     }
 
     private data class HeroStats(val today: Int, val apps: Int, val blocked: Int)
@@ -992,12 +1037,18 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(selectedTab) {
             settingsSubPage = null
+            settingsSubPageReturn = null
             listState.scrollToItem(0)
         }
         LaunchedEffect(subPage) {
             if (subPage != null) subListState.scrollToItem(0)
         }
-        BackHandler(enabled = subPage != null) { settingsSubPage = null }
+        val closeSubPage: () -> Unit = {
+            val back = settingsSubPageReturn
+            settingsSubPageReturn = null
+            settingsSubPage = back
+        }
+        BackHandler(enabled = subPage != null) { closeSubPage() }
 
         // Transparent root Scaffold only hosts Miuix dialogs (GlassDialog needs a root Scaffold);
         // its insets padding is intentionally ignored so content can scroll under the glass top bar.
@@ -1047,7 +1098,6 @@ class MainActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item(key = "sub_options") { SettingsSubPageContent(subPage, bgBackdrop) }
-                        item(key = "sub_footer") { FooterNote() }
                     }
                 }
             }
@@ -1089,7 +1139,7 @@ class MainActivity : ComponentActivity() {
                     backdrop = pageBackdrop,
                     isContentScrolled = subListState.canScrollBackward,
                     navigationIcon = {
-                        GlassIconButton(onClick = { settingsSubPage = null }) {
+                        GlassIconButton(onClick = closeSubPage) {
                             ChevronLeftGlyph(color = MiuixTheme.colorScheme.onSurface)
                         }
                     },
@@ -1509,21 +1559,14 @@ class MainActivity : ComponentActivity() {
                             }
                             if (heroLine2.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .background(statusLevel.color(), CircleShape)
-                                    )
-                                    Spacer(Modifier.width(7.dp))
-                                    Text(
-                                        text = heroLine2,
-                                        style = MiuixTheme.textStyles.body2,
-                                        color = secondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text(
+                                    text = heroLine2,
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = secondary,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(start = 16.dp),
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             if (heroLine3.isNotEmpty()) {
                                 Spacer(Modifier.height(3.dp))
@@ -1541,7 +1584,7 @@ class MainActivity : ComponentActivity() {
                                 Text(
                                     text = heroLine4,
                                     style = MiuixTheme.textStyles.footnote1,
-                                    color = secondary.copy(alpha = 0.82f),
+                                    color = if (iphoneLevel == StatusLevel.ERROR) Color(0xFFFF453A) else secondary.copy(alpha = 0.82f),
                                     maxLines = 1,
                                     modifier = Modifier.padding(start = 16.dp),
                                     overflow = TextOverflow.Ellipsis
@@ -1651,16 +1694,14 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                     Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
-                        Button(
-                            onClick = { startPullIcons() },
+                        GlassActionButton(
+                            text = if (pullingIcons) "正在拉取… $pullProgress/$pullTotal" else "手动拉取图标",
+                            backdrop = backdrop,
+                            accent = MiuixTheme.colorScheme.primary,
                             enabled = !pullingIcons,
                             modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColorsPrimary()
-                        ) {
-                            Text(
-                                text = if (pullingIcons) "正在拉取… $pullProgress/$pullTotal" else "手动拉取图标"
-                            )
-                        }
+                            onClick = { startPullIcons() }
+                        )
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
@@ -1701,13 +1742,14 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = { openIconPackPicker() },
+                        GlassActionButton(
+                            text = if (importingPack) "正在导入…" else "导入ZIP图标包",
+                            backdrop = backdrop,
+                            accent = MiuixTheme.colorScheme.primary,
                             enabled = !importingPack,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(if (importingPack) "正在导入…" else "导入ZIP图标包")
-                        }
+                            modifier = Modifier.weight(1f),
+                            onClick = { openIconPackPicker() }
+                        )
                         if (customPackCount > 0) {
                             Spacer(Modifier.width(10.dp))
                             TextButton(
@@ -1997,7 +2039,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        item(key = "footer_history") { FooterNote() }
     }
 
     private fun historyRangeLabel(minutes: Int): String = when {
@@ -2198,10 +2239,55 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** 柔光玻璃按钮：与页面背景采样，用于次要操作（如导入图标包）。 */
+    @Composable
+    private fun GlassActionButton(
+        text: String,
+        backdrop: LayerBackdrop,
+        modifier: Modifier = Modifier,
+        accent: Color? = null,
+        enabled: Boolean = true,
+        onClick: () -> Unit
+    ) {
+        val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
+        val onSurface = MiuixTheme.colorScheme.onSurface
+        val shape = RoundedCornerShape(18.dp)
+        val background = accent ?: if (isDark) Color(0xFF2E2E30) else Color(0xFFE0E0E3)
+        Box(
+            modifier = modifier
+                .height(48.dp)
+                .clip(shape)
+                .then(
+                    if (accent == null) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = onSurface.copy(alpha = if (isDark) 0.14f else 0.10f),
+                            shape = shape
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .background(background.copy(alpha = if (enabled) 1f else 0.5f))
+                .clickable(enabled = enabled) { onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold),
+                color = if (accent != null) {
+                    Color.White.copy(alpha = if (enabled) 0.98f else 0.7f)
+                } else {
+                    onSurface.copy(alpha = if (enabled) 0.9f else 0.4f)
+                }
+            )
+        }
+    }
+
     @Composable
     private fun FooterNote() {
         Text(
-            text = "通知记录与开关仅保存在本机",
+            text = "通知记录仅保存在本机",
             style = MiuixTheme.textStyles.footnote1,
             color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.48f),
             textAlign = TextAlign.Center,
@@ -2239,12 +2325,14 @@ class MainActivity : ComponentActivity() {
         summary: String,
         checked: Boolean,
         onCheckedChange: (Boolean) -> Unit,
-        extra: String? = null
+        extra: String? = null,
+        enabled: Boolean = true
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 15.dp),
+                .padding(horizontal = 18.dp, vertical = 15.dp)
+                .alpha(if (enabled) 1f else 0.45f),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -2269,7 +2357,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled
+            )
         }
     }
 
@@ -2279,13 +2371,15 @@ class MainActivity : ComponentActivity() {
         title: String,
         summary: String?,
         value: String?,
-        onClick: () -> Unit
+        onClick: () -> Unit,
+        enabled: Boolean = true
     ) {
         val onSurface = MiuixTheme.colorScheme.onSurface
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .alpha(if (enabled) 1f else 0.45f)
+                .clickable(enabled = enabled, onClick = onClick)
                 .padding(horizontal = 18.dp, vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2329,13 +2423,137 @@ class MainActivity : ComponentActivity() {
     private fun SettingsSubPageContent(subPage: SettingsSubPage, backdrop: LayerBackdrop) {
         val onSurface = MiuixTheme.colorScheme.onSurface
         val accent = chipAccent()
+        val context = this@MainActivity
         if (subPage == SettingsSubPage.EXPERIMENTAL) {
             GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     SettingSwitchRow(
-                        title = "折叠时自动互通内屏桌面",
+                        title = "iPhone 蓝牙自动重连",
+                        summary = "连接断开时自动唤醒互联服务并尝试恢复，需要Root权限",
+                        checked = guardEnabled,
+                        onCheckedChange = { checked ->
+                            guardEnabled = checked
+                            LinkGuard.setBoolean(context, LinkGuard.KEY_ENABLED, checked)
+                            LinkGuard.syncAsync(context)
+                            toast(
+                                if (checked) "已开启连接守护，恢复脚本已启动"
+                                else "已关闭连接守护"
+                            )
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingSwitchRow(
+                        title = "重启互联服务",
+                        summary = "恢复时结束并重新拉起小米互联服务",
+                        extra = "先尝试唤醒服务，连续失败后才执行；执行时会短暂中断当前同步。",
+                        checked = guardRestart,
+                        enabled = guardEnabled || guardWatch,
+                        onCheckedChange = { checked ->
+                            guardRestart = checked
+                            LinkGuard.setBoolean(context, LinkGuard.KEY_RESTART, checked)
+                            LinkGuard.syncAsync(context)
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingSwitchRow(
+                        title = "关开蓝牙",
+                        summary = "前两步无效时关闭再打开蓝牙，会短暂断开其他蓝牙设备",
+                        checked = guardBtToggle,
+                        enabled = guardEnabled || guardWatch,
+                        onCheckedChange = { checked ->
+                            guardBtToggle = checked
+                            LinkGuard.setBoolean(context, LinkGuard.KEY_BT_TOGGLE, checked)
+                            LinkGuard.syncAsync(context)
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingSwitchRow(
+                        title = "通话时暂停",
+                        summary = "通话期间不执行恢复动作",
+                        checked = guardPauseCall,
+                        enabled = guardEnabled || guardWatch,
+                        onCheckedChange = { checked ->
+                            guardPauseCall = checked
+                            LinkGuard.setBoolean(context, LinkGuard.KEY_PAUSE_CALL, checked)
+                            LinkGuard.syncAsync(context)
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "iPhone 连接状态通知",
+                        summary = null,
+                        value = notifyModeLabel(guardNotifyModeIphone),
+                        enabled = guardEnabled,
+                        onClick = {
+                            settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
+                            settingsSubPage = SettingsSubPage.GUARD_NOTIFY_IPHONE
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "检测间隔",
+                        summary = null,
+                        value = "${guardInterval}分钟",
+                        enabled = guardEnabled || guardWatch,
+                        onClick = {
+                            settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
+                            settingsSubPage = SettingsSubPage.GUARD_INTERVAL
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            GlassCardBox(backdrop) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingSwitchRow(
+                        title = "Apple Watch 连接守护",
+                        summary = "检测 Apple Watch 断连后按上方设置自动尝试恢复",
+                        checked = guardWatch,
+                        onCheckedChange = { checked ->
+                            guardWatch = checked
+                            LinkGuard.setBoolean(context, LinkGuard.KEY_WATCH, checked)
+                            LinkGuard.syncAsync(context)
+                            toast(
+                                if (checked) "已开启 Apple Watch 连接守护"
+                                else "已关闭 Apple Watch 连接守护"
+                            )
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "Apple Watch 连接状态通知",
+                        summary = null,
+                        value = notifyModeLabel(guardNotifyModeWatch),
+                        enabled = guardWatch,
+                        onClick = {
+                            settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
+                            settingsSubPage = SettingsSubPage.GUARD_NOTIFY_WATCH
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingSwitchRow(
+                        title = "Apple Watch 通知同步全量解锁",
+                        summary = "突破系统白名单，把本机所有应用通知（含超级岛）同步到 Apple Watch",
+                        extra = "仅对 Apple Watch 生效。开启后即使正在使用手机，通知也会推送到手表；需先在系统「小米互联」里开启 Apple Watch 通知同步。",
+                        checked = watchNotifyUnlock,
+                        onCheckedChange = { checked ->
+                            watchNotifyUnlock = checked
+                            saveConfig()
+                            toast(
+                                if (checked) "已开启：Apple Watch 通知全量同步"
+                                else "已关闭：Apple Watch 通知全量同步"
+                            )
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            GlassCardBox(backdrop) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingSwitchRow(
+                        title = "Mix Flip系列折叠时自动互通内屏桌面",
                         summary = "和iPhone互通桌面时，合盖后自动切到内屏桌面继续显示，展开或断开后恢复",
-                        extra = "仅限Mix Flip系列可用，普通设备及Fold请谨慎开启。需在LSPosed中为模块勾选「妙享桌面」作用域；可能增加耗电和发热。",
+                        extra = "仅限Mix Flip系列可用，普通设备及Fold请谨慎开启。需在LSPosed中为模块勾选「妙享桌面」作用域。",
                         checked = flipAutoInner,
                         onCheckedChange = { checked ->
                             flipAutoInner = checked
@@ -2408,6 +2626,54 @@ class MainActivity : ComponentActivity() {
                                 else -> RootKeepAlive.MODE_OFF
                             }
                             selectKeepAliveMode(mode)
+                        }
+                    )
+                }
+            }
+            SettingsSubPage.GUARD_NOTIFY_IPHONE -> {
+                val labels = arrayOf("不通知", "断开时通知", "恢复时通知", "断开和恢复时都通知")
+                labels.indices.map { mode ->
+                    SubOption(
+                        title = labels[mode],
+                        summary = null,
+                        selected = guardNotifyModeIphone == mode,
+                        onClick = {
+                            guardNotifyModeIphone = mode
+                            LinkGuard.setNotifyModeIphone(context, mode)
+                            LinkGuard.syncAsync(context)
+                            toast("iPhone 连接状态通知：${labels[mode]}")
+                        }
+                    )
+                }
+            }
+            SettingsSubPage.GUARD_NOTIFY_WATCH -> {
+                val labels = arrayOf("不通知", "断开时通知", "恢复时通知", "断开和恢复时都通知")
+                labels.indices.map { mode ->
+                    SubOption(
+                        title = labels[mode],
+                        summary = null,
+                        selected = guardNotifyModeWatch == mode,
+                        onClick = {
+                            guardNotifyModeWatch = mode
+                            LinkGuard.setNotifyModeWatch(context, mode)
+                            LinkGuard.syncAsync(context)
+                            toast("Apple Watch 连接状态通知：${labels[mode]}")
+                        }
+                    )
+                }
+            }
+            SettingsSubPage.GUARD_INTERVAL -> {
+                val labels = arrayOf("1 分钟", "2 分钟", "5 分钟")
+                listOf(1, 2, 5).mapIndexed { index, minutes ->
+                    SubOption(
+                        title = labels[index],
+                        summary = null,
+                        selected = guardInterval == minutes,
+                        onClick = {
+                            guardInterval = minutes
+                            LinkGuard.setInterval(context, minutes)
+                            LinkGuard.syncAsync(context)
+                            toast("检测间隔：${labels[index]}")
                         }
                     )
                 }
@@ -2564,8 +2830,8 @@ class MainActivity : ComponentActivity() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = label,
-                        style = MiuixTheme.textStyles.headline2,
-                        color = MiuixTheme.colorScheme.onSurface,
+                        style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.SemiBold),
+                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -2583,10 +2849,10 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 if (item.title.isNotEmpty()) {
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = item.title,
-                        style = MiuixTheme.textStyles.body1,
+                        style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold),
                         color = MiuixTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

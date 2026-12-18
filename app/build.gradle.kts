@@ -24,8 +24,8 @@ android {
         applicationId = "io.github.qinwuse.milinkbridge"
         minSdk = 34
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.0.0"
+        versionCode = 20
+        versionName = "1.0.1"
     }
 
     signingConfigs {
@@ -77,3 +77,4 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-blur-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-squircle-android:$miuixVersion")
 }
+

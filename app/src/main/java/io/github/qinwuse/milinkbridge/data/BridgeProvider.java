@@ -96,7 +96,7 @@ public class BridgeProvider extends ContentProvider {
                     BridgeContract.COL_DEVICE, BridgeContract.COL_UID, BridgeContract.COL_STATUS
             };
             Cursor raw = db.query("history", columns, null, null, null, null,
-                    "time DESC, _id DESC", String.valueOf(BridgeContract.MAX_HISTORY));
+                    "time DESC, _id DESC", historyQueryLimit());
             MatrixCursor out = new MatrixCursor(columns);
             try {
                 while (raw.moveToNext()) {
@@ -299,6 +299,23 @@ public class BridgeProvider extends ContentProvider {
         return DEFAULT_CONFIG;
     }
 
+    /** 永久保存时不限制条数；否则只返回最近 MAX_HISTORY 条。 */
+    private String historyQueryLimit() {
+        return retentionForever() ? null : String.valueOf(BridgeContract.MAX_HISTORY);
+    }
+
+    private boolean retentionForever() {
+        try {
+            Context context = getContext();
+            if (context == null) return false;
+            SharedPreferences prefs = context.getSharedPreferences(
+                    BridgeContract.PREFS_NAME, Context.MODE_PRIVATE);
+            return prefs.getBoolean(BridgeContract.PREF_HISTORY_RETENTION_FOREVER, false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void trimHistory(SQLiteDatabase db) {
         try {
             Context context = getContext();
@@ -312,10 +329,12 @@ public class BridgeProvider extends ContentProvider {
             }
             if (days < 1) days = 1;
             if (days > 30) days = 30;
-            if (!forever) {
-                long cutoff = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L;
-                db.delete("history", "time<?", new String[]{String.valueOf(cutoff)});
+            if (forever) {
+                // 永久保存：既不按天数清理，也不限制条数
+                return;
             }
+            long cutoff = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L;
+            db.delete("history", "time<?", new String[]{String.valueOf(cutoff)});
             db.execSQL("DELETE FROM history WHERE _id NOT IN "
                     + "(SELECT _id FROM history ORDER BY time DESC, _id DESC LIMIT "
                     + BridgeContract.MAX_HISTORY + ")");

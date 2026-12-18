@@ -45,6 +45,7 @@ final class BridgeClient {
     private static volatile boolean autoIconEnabled = true;
     private static volatile String fromName = "";
     private static volatile boolean flipAutoInnerEnabled = false;
+    private static volatile boolean watchNotifyUnlockEnabled = false;
     private static volatile long configLoadedAt;
     private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
 
@@ -173,6 +174,15 @@ final class BridgeClient {
     static boolean isFlipAutoInnerEnabled(Context context) {
         refreshConfigIfStale(context);
         return flipAutoInnerEnabled;
+    }
+
+    /**
+     * Experimental: bypass the Apple Watch notification whitelist and lock-screen
+     * gate so all valid notifications (including 超级岛) sync to a nearby BLE watch.
+     */
+    static boolean isWatchNotifyUnlockEnabled(Context context) {
+        refreshConfigIfStale(context);
+        return watchNotifyUnlockEnabled;
     }
 
     /** Last Application context seen by the hook process, when available. */
@@ -344,6 +354,7 @@ final class BridgeClient {
             autoIconEnabled = root.optBoolean(BridgeContract.KEY_AUTO_ICON, true);
             fromName = root.optString(BridgeContract.KEY_FROM_NAME, "").trim();
             flipAutoInnerEnabled = root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false);
+            watchNotifyUnlockEnabled = root.optBoolean(BridgeContract.KEY_WATCH_NOTIFY_UNLOCK, false);
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return map;
             Iterator<String> keys = apps.keys();

@@ -60,6 +60,12 @@ final class ObserveHooks {
     private static final String SOURCE_DEVICE_INFO =
             "com.xiaomi.dist.notification.handler.data.SourceDeviceInfo";
 
+    /**
+     * MiLink's "nearby BLE" device type (Apple Watch path) in DeviceSubInfo.
+     * See {@code NearbyDeviceHelper.isNearbyBleSupported}: {@code type == 16777280}.
+     */
+    private static final int DEVICE_TYPE_NEARBY_BLE = 16777280;
+
     private final XposedModule module;
 
     private ObserveHooks(XposedModule module) {
@@ -192,17 +198,39 @@ final class ObserveHooks {
                 }
                 boolean force = BridgeConfig.FORCE_OUT_DEVICE
                         && (knownIphoneType || BridgeConfig.looksLikeIphone(deviceName));
+                boolean watchUnlock = false;
+                if (!Boolean.TRUE.equals(result) && deviceType == DEVICE_TYPE_NEARBY_BLE
+                        && deviceSwitch(arg1) == 1) {
+                    Context context = chain.getThisObject() == null
+                            ? null : handlerContext(chain.getThisObject());
+                    if (context == null) context = BridgeClient.peekContext();
+                    watchUnlock = context != null
+                            && BridgeClient.isWatchNotifyUnlockEnabled(context);
+                }
                 Log.i(TAG, "[OUT-device] result=" + result
                         + (force && !Boolean.TRUE.equals(result) ? " -> forced=true" : "")
+                        + (watchUnlock ? " -> watchUnlock=true" : "")
                         + " pkg=" + pkg
                         + " deviceType=" + deviceType + " deviceName=" + deviceName
                         + " deviceSubInfo=" + safe(arg1, 1600));
-                if (force) return Boolean.TRUE;
+                if (force || watchUnlock) return Boolean.TRUE;
             } catch (Throwable error) {
                 Log.w(TAG, "[OUT-device] log failed", error);
             }
             return result;
         });
+    }
+
+    /** Reads DeviceSubInfo.getDeviceSwitch() reflectively; 0 when unavailable. */
+    private static int deviceSwitch(Object deviceSubInfo) {
+        if (deviceSubInfo == null) return 0;
+        try {
+            Method getter = deviceSubInfo.getClass().getMethod("getDeviceSwitch");
+            Object value = getter.invoke(deviceSubInfo);
+            return value instanceof Integer ? (Integer) value : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     /** Reads DeviceSubInfo.getDeviceType() reflectively; -1 when unavailable. */

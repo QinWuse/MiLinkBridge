@@ -1,0 +1,349 @@
+package io.github.qinwuse.milinkbridge.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 连接守护（实验性）：把「iPhone 蓝牙自动重连」类内核模块的能力搬进本应用。
+ *
+ * <p>通过 root 运行一个轻量守护脚本，分别周期检测两条链路：
+ * iPhone 走 GATT（{@code appName: com.milink.service} 的 LE Connection），
+ * Apple Watch 走 L2CAP_LE（Socket Events 里的 STATE_CONNECTED）。
+ * 任一链路连续多次断开时，依次唤醒互联服务运行态、重启互联服务，
+ * 必要时关开蓝牙，并按 10/20/40/80 分钟退避。恢复手段由共享开关控制。
+ */
+public final class LinkGuard {
+    private static final String TAG = "MiLinkBridgeUI";
+    private static final String PREFS = "milinkbridge_ui";
+
+    public static final String KEY_ENABLED = "guard_enabled";
+    public static final String KEY_RESTART = "guard_restart";
+    public static final String KEY_BT_TOGGLE = "guard_bt_toggle";
+    public static final String KEY_PAUSE_CALL = "guard_pause_call";
+    public static final String KEY_NOTIFY_MODE_IPHONE = "guard_notify_mode_iphone";
+    public static final String KEY_NOTIFY_MODE_WATCH = "guard_notify_mode_watch";
+    public static final String KEY_WATCH = "guard_watch";
+    public static final String KEY_INTERVAL = "guard_interval_min";
+
+    private static final String SCRIPT_FILE = "link_guard.sh";
+    private static final String PID_FILE = "/data/local/tmp/milinkbridge_linkguard.pid";
+    private static final String LOG_FILE = "/data/local/tmp/milinkbridge_linkguard.log";
+    private static final String MARKER_OK = "MILINK_OK";
+    private static final String MARKER_FAIL = "MILINK_FAIL";
+
+    private static final String[] SU_BINARIES = {
+            "su", "/data/adb/ksu/bin/su", "/data/adb/magisk/su", "/system/bin/su"
+    };
+
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "MB-LinkGuard");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private LinkGuard() {
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    public static boolean isEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_ENABLED, false);
+    }
+
+    public static boolean restartService(Context c) {
+        return prefs(c).getBoolean(KEY_RESTART, true);
+    }
+
+    public static boolean toggleBluetooth(Context c) {
+        return prefs(c).getBoolean(KEY_BT_TOGGLE, false);
+    }
+
+    public static boolean pauseInCall(Context c) {
+        return prefs(c).getBoolean(KEY_PAUSE_CALL, true);
+    }
+
+    /** 连接状态通知：0 不通知 / 1 断开时 / 2 恢复时 / 3 断开和恢复时都通知。 */
+    public static int notifyModeIphone(Context c) {
+        int v = prefs(c).getInt(KEY_NOTIFY_MODE_IPHONE, 0);
+        return (v >= 0 && v <= 3) ? v : 0;
+    }
+
+    public static void setNotifyModeIphone(Context c, int mode) {
+        prefs(c).edit().putInt(KEY_NOTIFY_MODE_IPHONE, mode).apply();
+    }
+
+    public static int notifyModeWatch(Context c) {
+        int v = prefs(c).getInt(KEY_NOTIFY_MODE_WATCH, 0);
+        return (v >= 0 && v <= 3) ? v : 0;
+    }
+
+    public static void setNotifyModeWatch(Context c, int mode) {
+        prefs(c).edit().putInt(KEY_NOTIFY_MODE_WATCH, mode).apply();
+    }
+
+    public static boolean watchEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_WATCH, false);
+    }
+
+    public static int intervalMinutes(Context c) {
+        int v = prefs(c).getInt(KEY_INTERVAL, 1);
+        return (v == 1 || v == 2 || v == 5) ? v : 1;
+    }
+
+    public static void setBoolean(Context c, String key, boolean value) {
+        prefs(c).edit().putBoolean(key, value).apply();
+    }
+
+    public static void setInterval(Context c, int minutes) {
+        prefs(c).edit().putInt(KEY_INTERVAL, minutes).apply();
+    }
+
+    /** 按当前开关重建 / 停止守护脚本。 */
+    public static void syncAsync(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                if (isEnabled(app) || watchEnabled(app)) {
+                    // 先停掉旧脚本，确保修改后的开关和间隔立即生效。
+                    runSu(disableScript());
+                    File script = writeScript(app);
+                    String out = runSu(enableLauncher(script.getAbsolutePath()));
+                    Log.i(TAG, "[guard] start ok=" + out.contains(MARKER_OK) + " " + out.trim());
+                } else {
+                    String out = runSu(disableScript());
+                    Log.i(TAG, "[guard] stop " + out.trim());
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "[guard] sync failed: " + error, error);
+            }
+        });
+    }
+
+    public static String logTail(Context context, int lines) {
+        String out = runSu("tail -n " + lines + " " + LOG_FILE + " 2>/dev/null");
+        return out == null ? "" : out;
+    }
+
+    private static File writeScript(Context app) throws IOException {
+        File file = new File(app.getFilesDir(), SCRIPT_FILE);
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(buildScript(app).getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+        }
+        return file;
+    }
+
+    private static String buildScript(Context app) {
+        int minutes = intervalMinutes(app);
+        return String.join("\n",
+                "#!/system/bin/sh",
+                "# MiLink Bridge link guard",
+                "PIDFILE=" + PID_FILE,
+                "LOG=" + LOG_FILE,
+                "BTFILE=/data/local/tmp/milinkbridge_bt.txt",
+                "INTERVAL=" + (minutes * 60),
+                "THRESHOLD=3",
+                "IPHONE=" + (isEnabled(app) ? 1 : 0),
+                "WATCH=" + (watchEnabled(app) ? 1 : 0),
+                "RESTART=" + (restartService(app) ? 1 : 0),
+                "BTTOGGLE=" + (toggleBluetooth(app) ? 1 : 0),
+                "PAUSECALL=" + (pauseInCall(app) ? 1 : 0),
+                "NOTIFYMODEI=" + notifyModeIphone(app),
+                "NOTIFYMODE_W=" + notifyModeWatch(app),
+                "if [ -f \"$PIDFILE\" ]; then",
+                "  OLD=$(cat \"$PIDFILE\" 2>/dev/null)",
+                "  if [ -n \"$OLD\" ] && kill -0 \"$OLD\" 2>/dev/null; then exit 0; fi",
+                "fi",
+                "echo $$ > \"$PIDFILE\"",
+                "IMISS=0",
+                "WMISS=0",
+                "IROUND=0",
+                "WROUND=0",
+                "INEXT=0",
+                "WNEXT=0",
+                "TICK=0",
+                "IFAILNOTIFY=0",
+                "WFAILNOTIFY=0",
+                "log() { echo \"$(date '+%m-%d %H:%M:%S') $1\" >> \"$LOG\"; }",
+                "log \"守护启动 interval=${INTERVAL}s iphone=$IPHONE watch=$WATCH\"",
+                "recover() {",
+                "  T=\"$1\"",
+                "  ROUND=\"$2\"",
+                "  NOTIFYFLAG=\"$3\"",
+                "  case \"$ROUND\" in 1) WAIT=600;; 2) WAIT=1200;; 3) WAIT=2400;; *) WAIT=5400;; esac",
+                "  cmd deviceidle whitelist +com.milink.service >/dev/null 2>&1",
+                "  cmd appops set com.milink.service RUN_IN_BACKGROUND allow >/dev/null 2>&1",
+                "  cmd appops set com.milink.service RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1",
+                "  am set-standby-bucket com.milink.service active >/dev/null 2>&1",
+                "  if [ \"$RESTART\" = \"1\" ]; then",
+                "    log \"阶段2 重启互联服务 ($T)\"",
+                "    am force-stop com.milink.service >/dev/null 2>&1",
+                "    sleep 2",
+                "    monkey -p com.milink.service -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1",
+                "    am start -a android.intent.action.MAIN -p com.milink.service >/dev/null 2>&1",
+                "  fi",
+                "  if [ \"$BTTOGGLE\" = \"1\" ]; then",
+                "    log \"阶段3 关开蓝牙 ($T)\"",
+                "    svc bluetooth disable >/dev/null 2>&1",
+                "    sleep 4",
+                "    svc bluetooth enable >/dev/null 2>&1",
+                "  fi",
+                "  log \"$T 第 $ROUND 轮结束，$((WAIT/60)) 分钟后允许再试\"",
+                "  if [ \"$NOTIFYFLAG\" = \"1\" ]; then",
+                "    cmd notification post -S bigtext -t MiLinkBridge \"$T 连接守护已尝试恢复（第 $ROUND 轮）\" >/dev/null 2>&1",
+                "  fi",
+                "  echo \"$WAIT\"",
+                "}",
+                "while true; do",
+                "  NOW=$(date +%s)",
+                "  if [ \"$PAUSECALL\" = \"1\" ]; then",
+                "    CS=$(dumpsys telephony.registry 2>/dev/null | grep -m1 'mCallState=' | tr -dc '0-9')",
+                "    if [ -n \"$CS\" ] && [ \"$CS\" != \"0\" ]; then sleep \"$INTERVAL\"; continue; fi",
+                "  fi",
+                "  if [ \"$IPHONE\" = \"1\" ] || [ \"$WATCH\" = \"1\" ]; then",
+                "    BON=$(settings get global bluetooth_on 2>/dev/null)",
+                "    if [ \"$BON\" != \"1\" ]; then svc bluetooth enable >/dev/null 2>&1; fi",
+                "  fi",
+                "  dumpsys bluetooth_manager 2>/dev/null > \"$BTFILE\"",
+                "  TICK=$((TICK+1))",
+                "  if [ $((TICK % 30)) -eq 0 ]; then log \"守护运行中 已检查 $TICK 次\"; fi",
+                // 只看互联服务自己的 GATT 连接，避免把耳机、电脑等设备的连接算成「链路正常」
+                "  if [ \"$IPHONE\" = \"1\" ] && [ \"$NOW\" -ge \"$INEXT\" ]; then",
+                "    ICONN=$(grep -A3 'appName: com.milink.service' \"$BTFILE\" 2>/dev/null | grep -c 'Connection(connId')",
+                "    [ -z \"$ICONN\" ] && ICONN=0",
+                "    if [ \"$ICONN\" -gt 0 ]; then",
+                "      if [ \"$IMISS\" -gt 0 ] || [ \"$IROUND\" -gt 0 ]; then log \"iPhone 链路已恢复\"; fi",
+                "      IMISS=0; IROUND=0; IFAILNOTIFY=0",
+                "    else",
+                "      IMISS=$((IMISS+1))",
+                "      log \"未检测到 iPhone 连接（连续 $IMISS 次）\"",
+                "      if [ \"$IFAILNOTIFY\" = \"1\" ]; then",
+                "        log \"iPhone 自动恢复失败，仍处于断开状态\"",
+                "        cmd notification post -S bigtext -t MiLinkBridge \"iPhone 连接断开，自动恢复未成功\" >/dev/null 2>&1",
+                "        IFAILNOTIFY=0",
+                "      fi",
+                "      if [ \"$IMISS\" -ge \"$THRESHOLD\" ]; then",
+                "        IMISS=0; IROUND=$((IROUND+1))",
+                "        log \"开始恢复 iPhone 第 $IROUND 轮\"",
+                "        if [ $((NOTIFYMODEI % 2)) -ne 0 ]; then IFAILNOTIFY=1; fi",
+                "        WAIT=$(recover \"iPhone\" \"$IROUND\" \"$((NOTIFYMODEI / 2))\")",
+                "        INEXT=$((NOW+WAIT))",
+                "      fi",
+                "    fi",
+                "  fi",
+                // Apple Watch 走 L2CAP_LE，而非 GATT Connection，需单独检测
+                "  if [ \"$WATCH\" = \"1\" ] && [ \"$NOW\" -ge \"$WNEXT\" ]; then",
+                "    WCONN=$(grep 'L2CAP_LE' \"$BTFILE\" 2>/dev/null | grep 'STATE_CONNECTED' | grep -vc '00:00:00:00:00:00')",
+                "    [ -z \"$WCONN\" ] && WCONN=0",
+                "    if [ \"$WCONN\" -gt 0 ]; then",
+                "      if [ \"$WMISS\" -gt 0 ] || [ \"$WROUND\" -gt 0 ]; then log \"Apple Watch 链路已恢复\"; fi",
+                "      WMISS=0; WROUND=0; WFAILNOTIFY=0",
+                "    else",
+                "      WMISS=$((WMISS+1))",
+                "      log \"未检测到 Apple Watch 连接（连续 $WMISS 次）\"",
+                "      if [ \"$WFAILNOTIFY\" = \"1\" ]; then",
+                "        log \"Apple Watch 自动恢复失败，仍处于断开状态\"",
+                "        cmd notification post -S bigtext -t MiLinkBridge \"Apple Watch 连接断开，自动恢复未成功\" >/dev/null 2>&1",
+                "        WFAILNOTIFY=0",
+                "      fi",
+                "      if [ \"$WMISS\" -ge \"$THRESHOLD\" ]; then",
+                "        WMISS=0; WROUND=$((WROUND+1))",
+                "        log \"开始恢复 Apple Watch 第 $WROUND 轮\"",
+                "        if [ $((NOTIFYMODE_W % 2)) -ne 0 ]; then WFAILNOTIFY=1; fi",
+                "        WAIT=$(recover \"Apple Watch\" \"$WROUND\" \"$((NOTIFYMODE_W / 2))\")",
+                "        WNEXT=$((NOW+WAIT))",
+                "      fi",
+                "    fi",
+                "  fi",
+                "  sleep \"$INTERVAL\"",
+                "done",
+                "");
+    }
+
+    private static String enableLauncher(String scriptPath) {
+        return String.join("\n",
+                "if command -v nohup >/dev/null 2>&1; then",
+                "  nohup sh '" + scriptPath + "' >/dev/null 2>&1 &",
+                "else",
+                "  sh '" + scriptPath + "' >/dev/null 2>&1 &",
+                "fi",
+                "sleep 1",
+                "PIDFILE=" + PID_FILE,
+                "if [ -f \"$PIDFILE\" ] && kill -0 \"$(cat \"$PIDFILE\")\" 2>/dev/null; then",
+                "  echo " + MARKER_OK,
+                "else",
+                "  echo " + MARKER_FAIL,
+                "fi",
+                "");
+    }
+
+    private static String disableScript() {
+        return String.join("\n",
+                "PIDFILE=" + PID_FILE,
+                "if [ -f \"$PIDFILE\" ]; then",
+                "  OLD=$(cat \"$PIDFILE\" 2>/dev/null)",
+                "  [ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null",
+                "  rm -f \"$PIDFILE\"",
+                "fi",
+                "echo " + MARKER_OK,
+                "");
+    }
+
+    private static String runSu(String script) {
+        for (String su : SU_BINARIES) {
+            Process process = null;
+            try {
+                ProcessBuilder builder = new ProcessBuilder(su, "-c", "sh");
+                builder.redirectErrorStream(true);
+                process = builder.start();
+                try (OutputStream stdin = process.getOutputStream()) {
+                    stdin.write(script.getBytes(StandardCharsets.UTF_8));
+                    stdin.flush();
+                }
+                boolean finished = process.waitFor(45, TimeUnit.SECONDS);
+                if (!finished) {
+                    process.destroy();
+                    return "TIMEOUT";
+                }
+                StringBuilder output = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (output.length() > 0) output.append('\n');
+                        output.append(line);
+                    }
+                }
+                int code = process.exitValue();
+                String text = output.toString();
+                if (code == 0 || text.contains(MARKER_OK) || text.contains(MARKER_FAIL)) {
+                    return text;
+                }
+                Log.w(TAG, "[guard] " + su + " exit=" + code + " out=" + text);
+            } catch (IOException missing) {
+                Log.d(TAG, "[guard] su candidate failed: " + su);
+            } catch (Throwable error) {
+                Log.w(TAG, "[guard] su candidate error: " + su + " " + error);
+            } finally {
+                if (process != null) process.destroy();
+            }
+        }
+        return "NO_SU";
+    }
+}

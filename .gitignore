@@ -33,3 +33,6 @@ Thumbs.db
 
 # local scratch
 .iconwork/
+
+# local reverse-engineering scratch
+research/

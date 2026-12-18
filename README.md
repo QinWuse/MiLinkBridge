@@ -4,7 +4,7 @@
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-1.0.0-blue)
+![Version](https://img.shields.io/badge/version-1.0.1-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
@@ -135,7 +135,7 @@
 | 系统 | HyperOS OS4.0.5.0.XOHCNXM（Android 17） |
 | Root | KernelSU + LSPosed 2.2.2（libxposed API 101） |
 | 小米互联服务 | `com.milink.service` 18.2.5.0 |
-| 应用版本 | v1.0.0（versionCode 18） |
+| 应用版本 | v1.0.1（versionCode 20） |
 
 **其它设备**
 
@@ -153,7 +153,7 @@
 > **从 v0.12.0 起**包名由 `com.qinwuse.milinkbridge` 变更为 `io.github.qinwuse.milinkbridge`（为提交到 LSPosed 官方模块仓库），并改用正式签名。若设备装过旧版，请先卸载旧版，再安装新版，并在 LSPosed 中重新启用模块、勾选作用域；旧版的应用开关与通知历史不会迁移。
 3. **启用模块**：打开 LSPosed 管理器 → 模块 → 启用「MiLink Bridge」→ 作用域勾选 **小米互联服务（`com.milink.service`）**（模块清单已声明 `scope.list`，通常会自动勾选）。
 4. **重启互联服务**：`adb shell am force-stop com.milink.service`，或重启手机。
-5. **连接 iPhone**：手机通过澎湃互联连接 iPhone，确认状态卡片显示「iPhone 通知正在同步」。
+5. **连接 iPhone**：手机通过澎湃互联连接 iPhone，确认状态卡片显示「正在同步通知」。
 
 ---
 
@@ -161,7 +161,7 @@
 
 ### 主界面
 
-- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.0.0 (0018)`），滚动时渐进模糊下方内容。状态卡片依次显示「模块运行中」（绿色指示灯）、「iPhone 通知正在同步」（绿色指示灯）、更新时间、当前 iPhone 型号，以及今日同步 / 记录应用 / 已拦截三项统计。
+- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.0.1 (0020)`），滚动时渐进模糊下方内容。状态卡片依次显示「模块运行中」（绿色指示灯）、更新时间、「iPhone 型号 · 正在同步通知」（未连接时显示「iPhone未连接」并整行标红），以及今日同步 / 记录应用 / 已拦截三项统计。
 - **悬浮 Dock 栏**：柔光玻璃材质的悬浮导航，分为「模块设置（左）/ 应用开关（中）/ 通知历史（右）」三个等宽标签，图标在上、文字在下；滑块可按住左右拖动切换（松手吸入最近项并回弹），也可直接点按。打开应用默认停在「模块设置」。竖屏时悬浮在屏幕底部，横屏时自动停靠到屏幕左侧并变为竖排。
 - **模块设置**：按「图标资源 → 通用 → 实验性功能与调试」分组排列，卡片之间留出符合 HyperOS 规范的间距。
 
@@ -199,7 +199,12 @@
 
 ### 实验性功能
 
-- **折叠时自动互通内屏桌面**：合盖状态下把手机桌面投到折叠内屏。仅限 Mix Flip 系列可用，普通设备及 Fold 请谨慎开启；需在 LSPosed 中为模块勾选「妙享桌面」作用域，可能增加耗电和发热。
+> 页面副标题：不保证生效。
+
+- **iPhone 蓝牙自动重连（连接守护，需 Root）**：检测断开时自动唤醒互联服务并尝试恢复。可分别开关「重启互联服务」「关开蓝牙」（前两步无效时关闭再打开蓝牙，会短暂断开其他蓝牙设备）与「通话时暂停」；「检测间隔」可选 1 / 2 / 5 分钟；「iPhone 连接状态通知」可选不通知 / 断开时通知 / 恢复时通知 / 断开和恢复时都通知。关闭时持续检测到断开、恢复仍失败后才会发出「连接断开，自动恢复未成功」；若期间已重新连上则不再提醒。
+- **Apple Watch 连接守护（需 Root）**：通过 L2CAP_LE 检测 Apple Watch 断连，复用上方的恢复手段（重启互联服务、关开蓝牙）与同一「检测间隔」，恢复正常即停止；独立的「Apple Watch 连接状态通知」同样提供四种通知模式。
+- **Apple Watch 通知同步全量解锁**：突破系统白名单，把本机所有应用通知（含超级岛）同步到 Apple Watch。
+- **折叠时自动互通内屏桌面**：合盖状态下把手机桌面投到折叠内屏。仅限 Mix Flip 系列可用，普通设备及 Fold 请谨慎开启；需在 LSPosed 中为模块勾选「妙享桌面」作用域。
 - **调试模式**：重连后重新显示 iPhone 当前全部通知并跳过去重，仅用于排查通知问题，日常使用建议关闭。
 
 ### 刷新图标
@@ -230,7 +235,7 @@ adb shell svc bluetooth disable && sleep 3 && adb shell svc bluetooth enable
 | 路径 | 说明 |
 | --- | --- |
 | `/config` | 功能开关、每个 iOS 应用的同步开关、App Store 地区、通知标题设备名称 |
-| `/history` | 通知历史记录（默认保留 30 天，最多 300 条） |
+| `/history` | 通知历史记录（默认保留 30 天、最多 300 条；永久保存时不限条数） |
 | `/status` | 模块心跳、Hook 装载情况、互联服务版本、最近通知与设备 |
 
 界面偏好（外观模式、Dock 文字、锁定竖屏等）与保留策略保存在应用私有 `SharedPreferences`（`milinkbridge_ui`）中，App Store 名称缓存保存在 `milinkbridge_app_names` 中。
