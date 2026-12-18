@@ -328,6 +328,12 @@ final class ObserveHooks {
             }
             if (appId.isEmpty()) return chain.proceed();
 
+            // A notification sent from MiLinkBridge's own "send test notification"
+            // action makes the round trip phone -> iPhone -> ANCS -> phone. Bypass
+            // all filters/dedup so it can be used to preview the iPhone presentation
+            // and the custom "from" device label.
+            boolean bridgeTest = isBridgeTestNotification(title, subtitle, message);
+
             Context context = null;
             try {
                 Object presenter = chain.getThisObject();
@@ -339,7 +345,7 @@ final class ObserveHooks {
             // Any ANCS notification means the iPhone is actively connected.
             BridgeClient.noteDeviceActivity(context, device);
 
-            if (context != null && BridgeConfig.ENABLE_APP_FILTER
+            if (context != null && BridgeConfig.ENABLE_APP_FILTER && !bridgeTest
                     && !BridgeClient.isAppEnabled(context, appId)) {
                 Log.i(TAG, "[IN-present] app=" + appId + " -> blocked(uid=" + uid
                         + ", titleLen=" + length(title) + ", textLen=" + length(message) + ")");
@@ -351,7 +357,8 @@ final class ObserveHooks {
             }
 
             boolean debugRepush = context != null && BridgeClient.isDebugRepushEnabled(context);
-            boolean dedupActive = context != null && BridgeClient.isDedupEnabled(context) && !debugRepush;
+            boolean dedupActive = context != null && BridgeClient.isDedupEnabled(context)
+                    && !debugRepush && !bridgeTest;
 
             // MiLink re-pushes the whole iPhone notification centre whenever
             // the service reconnects (not only at process start). Suppress
@@ -440,6 +447,16 @@ final class ObserveHooks {
             Log.e(TAG, "[hook-fail] IN-alias -> " + SOURCE_DEVICE_INFO + "#deviceName : " + error, error);
             return false;
         }
+    }
+
+    private static boolean isBridgeTestNotification(String title, String subtitle, String message) {
+        if (contains(title, "MiLinkBridge 通知测试")) return true;
+        if (contains(message, "这是一条模拟的iPhone通知")) return true;
+        return contains(message, "经小米互联服务发送到 iPhone，再回流到本机");
+    }
+
+    private static boolean contains(String value, String needle) {
+        return value != null && value.contains(needle);
     }
 
     /** Reads the real deviceName field directly so alias replacement does not leak into history. */

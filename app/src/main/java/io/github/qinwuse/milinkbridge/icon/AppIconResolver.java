@@ -41,7 +41,7 @@ public final class AppIconResolver {
         ALIASES.put("com.tencent.xin", "com.tencent.mm");
         ALIASES.put("com.tencent.mqq", "com.tencent.mobileqq");
         ALIASES.put("com.ss.iphone.ugc.aweme", "com.ss.android.ugc.aweme");
-        ALIASES.put("com.ss.iphone.ugc.lifeservices", "com.ss.android.ugc.aweme");
+        // 抖省 is a separate ByteDance app with its own icon.
         // Taobao ecosystem
         ALIASES.put("com.taobao.taobao4iphone", "com.taobao.taobao");
         ALIASES.put("com.taobao.taobao", "com.taobao.taobao");
@@ -72,6 +72,11 @@ public final class AppIconResolver {
         ALIASES.put("com.zhihu.iphone", "com.zhihu.android");
         ALIASES.put("com.netease.cloudmusic", "com.netease.cloudmusic");
         ALIASES.put("com.tencent.wework", "com.tencent.wework");
+        // Xiaohongshu / Coolapk / Bilibili / GitHub mobile
+        ALIASES.put("com.xingin.discover", "com.xingin.xhs");
+        ALIASES.put("com.coolapk.app", "com.coolapk.market");
+        ALIASES.put("tv.danmaku.bilianime", "tv.danmaku.bili");
+        ALIASES.put("com.github.stormbreaker.prod", "com.github.android");
 
         // Fallback display names
         putName("com.tencent.xin", "微信");
@@ -79,7 +84,7 @@ public final class AppIconResolver {
         putName("com.tencent.mm", "微信");
         putName("com.tencent.mobileqq", "QQ");
         putName("com.ss.iphone.ugc.aweme", "抖音");
-        putName("com.ss.iphone.ugc.lifeservices", "抖音生活");
+        putName("com.ss.iphone.ugc.lifeservices", "抖省省");
         putName("com.taobao.taobao4iphone", "淘宝");
         putName("com.taobao.taobao", "淘宝");
         putName("com.taobao.fleamarket", "闲鱼");
@@ -114,6 +119,20 @@ public final class AppIconResolver {
         putName("com.ctrip.trip", "携程");
         putName("com.netease.cloudmusic", "云音乐");
         putName("com.tencent.wework", "企业微信");
+        // Additional App Store bundle ids seen in ANCS notifications
+        putName("com.coolapk.app", "酷安");
+        putName("com.huaxiaozhu.rider", "花小猪打车");
+        putName("com.xingin.discover", "小红书");
+        putName("com.github.stormbreaker.prod", "GitHub");
+        putName("tv.danmaku.bilianime", "哔哩哔哩");
+        putName("tv.danmaku.bili", "哔哩哔哩");
+        putName("com.apple.testflight", "TestFlight");
+        putName("com.apple.health", "健康");
+        putName("com.apple.mobileslideshow", "照片");
+        putName("com.apple.mobilecal", "日历");
+        putName("com.apple.mobilenotes", "备忘录");
+        putName("com.apple.reminders", "提醒事项");
+        putName("com.apple.maps", "地图");
 
         // Brand-ish colors
         putColor("微信", 0xFF07C160);
@@ -143,6 +162,9 @@ public final class AppIconResolver {
         putColor("有道", 0xFFD0021B);
         putColor("云音乐", 0xFFE60026);
         putColor("企业微信", 0xFF2E7CF6);
+        putColor("酷安", 0xFF3BB54A);
+        putColor("花小猪打车", 0xFFFFC300);
+        putColor("哔哩哔哩", 0xFF00A1D6);
     }
 
     private static void putName(String id, String name) {
@@ -239,6 +261,12 @@ public final class AppIconResolver {
             Log.w(TAG, "[icon] load icon failed for " + pkg + ": " + error);
             return null;
         }
+    }
+
+    /** True when a built-in display name exists for this iOS bundle id. */
+    public static boolean hasBuiltinName(String iosBundleId) {
+        if (iosBundleId == null) return false;
+        return DISPLAY_NAMES.containsKey(iosBundleId.toLowerCase(Locale.ROOT));
     }
 
     /** Display name for an iOS bundle id, derived from the bundle id when unknown. */

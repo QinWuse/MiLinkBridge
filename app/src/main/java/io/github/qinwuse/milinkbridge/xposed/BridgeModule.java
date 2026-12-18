@@ -78,6 +78,9 @@ public final class BridgeModule extends XposedModule {
             }
             Log.i(TAG, "hooks installed: " + installed + "/" + expected
                     + " (process=" + process + ")");
+            if (in) {
+                TestNotifyInjector.scheduleInstall(param.getDefaultClassLoader());
+            }
             moduleLog(Log.INFO, "hooks installed: " + installed + "/" + expected
                     + " in " + process);
 

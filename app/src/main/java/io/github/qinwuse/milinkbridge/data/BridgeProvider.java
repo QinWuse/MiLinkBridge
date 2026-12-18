@@ -4,6 +4,7 @@ import android.content.ContentProvider;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.UriMatcher;
 import android.database.Cursor;
 import android.database.MatrixCursor;
@@ -264,7 +265,12 @@ public class BridgeProvider extends ContentProvider {
     public int delete(Uri uri, String selection, String[] selectionArgs) {
         if (MATCHER.match(uri) == MATCH_HISTORY) {
             SQLiteDatabase db = helper.getWritableDatabase();
-            int count = db.delete("history", null, null);
+            int count;
+            if (selection != null && !selection.trim().isEmpty()) {
+                count = db.delete("history", selection, selectionArgs);
+            } else {
+                count = db.delete("history", null, null);
+            }
             notifyChanged(BridgeContract.URI_HISTORY);
             return count;
         }
@@ -295,6 +301,21 @@ public class BridgeProvider extends ContentProvider {
 
     private void trimHistory(SQLiteDatabase db) {
         try {
+            Context context = getContext();
+            boolean forever = false;
+            int days = BridgeContract.DEFAULT_HISTORY_RETENTION_DAYS;
+            if (context != null) {
+                SharedPreferences prefs = context.getSharedPreferences(
+                        BridgeContract.PREFS_NAME, Context.MODE_PRIVATE);
+                forever = prefs.getBoolean(BridgeContract.PREF_HISTORY_RETENTION_FOREVER, false);
+                days = prefs.getInt(BridgeContract.PREF_HISTORY_RETENTION_DAYS, days);
+            }
+            if (days < 1) days = 1;
+            if (days > 30) days = 30;
+            if (!forever) {
+                long cutoff = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L;
+                db.delete("history", "time<?", new String[]{String.valueOf(cutoff)});
+            }
             db.execSQL("DELETE FROM history WHERE _id NOT IN "
                     + "(SELECT _id FROM history ORDER BY time DESC, _id DESC LIMIT "
                     + BridgeContract.MAX_HISTORY + ")");

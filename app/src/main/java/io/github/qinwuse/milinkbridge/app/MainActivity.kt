@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +108,7 @@ import io.github.qinwuse.milinkbridge.BuildConfig
 import io.github.qinwuse.milinkbridge.R
 import io.github.qinwuse.milinkbridge.data.BridgeContract
 import io.github.qinwuse.milinkbridge.icon.AppIconResolver
+import io.github.qinwuse.milinkbridge.icon.AppNameStore
 import io.github.qinwuse.milinkbridge.icon.IconPackImporter
 import io.github.qinwuse.milinkbridge.icon.IconStore
 import kotlinx.coroutines.Job
@@ -164,7 +166,7 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------ ui state
 
     /** 0 = 设置, 1 = 应用开关, 2 = 通知历史. Defaults to the middle tab. */
-    private var selectedTab by mutableStateOf(1)
+    private var selectedTab by mutableStateOf(0)
     private var history by mutableStateOf<List<HistoryItem>>(emptyList())
     private var iconTick by mutableIntStateOf(0)
     private var disabledApps by mutableStateOf<Set<String>>(emptySet())
@@ -177,6 +179,10 @@ class MainActivity : ComponentActivity() {
     private var appStoreRegion by mutableStateOf(BridgeContract.DEFAULT_REGION)
     private var statusTitle by mutableStateOf("正在检测状态…")
     private var statusDetail by mutableStateOf("检查模块是否激活、互联服务是否安装")
+    private var heroLine1 by mutableStateOf("正在检测状态…")
+    private var heroLine2 by mutableStateOf("")
+    private var heroLine3 by mutableStateOf("")
+    private var heroLine4 by mutableStateOf("")
     private var statusLevel by mutableStateOf(StatusLevel.WARN)
     private var statusDetailFull by mutableStateOf("")
     private var themeMode by mutableStateOf(THEME_SYSTEM)
@@ -191,8 +197,18 @@ class MainActivity : ComponentActivity() {
     private var updateChecking by mutableStateOf(false)
     private var dialog by mutableStateOf<DialogState?>(null)
     private var settingsSubPage by mutableStateOf<SettingsSubPage?>(null)
+    private var historyRangeMinutes by mutableIntStateOf(0)
+    private var historyAppQuery by mutableStateOf("")
+    private var historyCustomDraft by mutableStateOf("60")
+    private var historyCustomUnitHours by mutableStateOf(true)
+    private var historyRetentionDays by mutableIntStateOf(BridgeContract.DEFAULT_HISTORY_RETENTION_DAYS)
+    private var historyRetentionForever by mutableStateOf(false)
+    private var retentionDraft by mutableStateOf("30")
+    private var retentionForeverDraft by mutableStateOf(false)
 
     private val autoFetchAttempted = HashSet<String>()
+    private val nameFetchAttempted = HashSet<String>()
+    private var nameFetchRunning = false
     private val reloadRequested = HashSet<String>()
     private var reloadScheduled = false
     private var autoFetchRunning = false
@@ -208,12 +224,20 @@ class MainActivity : ComponentActivity() {
             if (uri != null) importCustomPack(uri)
         }
 
+    
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         keepAliveMode = RootKeepAlive.getMode(this)
         themeMode = prefs().getString(KEY_THEME, THEME_SYSTEM) ?: THEME_SYSTEM
         dockShowLabels = prefs().getBoolean(KEY_DOCK_LABELS, true)
         lockPortrait = prefs().getBoolean(KEY_LOCK_PORTRAIT, true)
+        historyRetentionDays = prefs().getInt(
+            BridgeContract.PREF_HISTORY_RETENTION_DAYS,
+            BridgeContract.DEFAULT_HISTORY_RETENTION_DAYS
+        ).coerceIn(1, 30)
+        historyRetentionForever = prefs().getBoolean(
+            BridgeContract.PREF_HISTORY_RETENTION_FOREVER, false
+        )
         applyOrientation()
         setContent {
             val controller = remember(themeMode) { ThemeController(themeModeFor(themeMode)) }
@@ -292,6 +316,7 @@ class MainActivity : ComponentActivity() {
         updateStatus()
         iconTick++
         autoFetchIconsIfNeeded()
+        autoFetchNamesIfNeeded()
     }
 
     // ------------------------------------------------------------------ data
@@ -366,6 +391,21 @@ class MainActivity : ComponentActivity() {
             )
         } catch (_: Throwable) {
             defaults
+        }
+    }
+
+    private fun sendTestNotification() {
+        try {
+            val intent = Intent("io.github.qinwuse.milinkbridge.action.SIMULATE_IPHONE_NOTIFICATION")
+                .setPackage("com.milink.service")
+                .putExtra("app_id", packageName)
+                .putExtra("title", "测试消息")
+                .putExtra("message", "这是一条模拟的iPhone通知，用来预览通知样式和标题竖线后的设备名称。")
+                .putExtra("device_name", "iPhone 17 Pro Max")
+            sendBroadcast(intent)
+            toast("已发送模拟iPhone通知，请留意通知栏")
+        } catch (error: Throwable) {
+            toast("发送失败：${error.message ?: error.javaClass.simpleName}")
         }
     }
 
@@ -457,6 +497,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun versionLabel(): String =
+        "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE.toString().padStart(4, '0')})"
+
     private fun updateStatus() {
         val installed = isMiLinkInstalled()
         val status = readStatus()
@@ -469,35 +512,56 @@ class MainActivity : ComponentActivity() {
         val title: String
         var detail: String
         val level: StatusLevel
+        var line1: String
+        var line2: String
+        var line3: String
+        val modelText = if (!lastDevice.isNullOrEmpty()) lastDevice else "未连接"
+        val line4 = modelText
         if (!installed) {
             title = "未检测到小米互联服务"
-            detail = "本机未安装「小米互联服务」，无法同步通知。该模块仅适用于小米 / 红米 HyperOS 设备。"
+            detail = "本机未安装「小米互联服务」，无法同步通知。该模块仅适用于小米 / 红米HyperOS设备。"
             level = StatusLevel.ERROR
+            line1 = "模块未激活"
+            line2 = "未检测到小米互联服务"
+            line3 = "更新时间：—"
         } else if (heartbeat < 0 || now - heartbeat > BridgeContract.HEARTBEAT_FRESH_MS) {
             title = "模块未激活"
-            detail = "请在 LSPosed 中启用 MiLink Bridge、勾选「小米互联服务」作用域，然后重启互联服务或手机。"
+            detail = "请在LSPosed中启用MiLink Bridge、勾选「小米互联服务」作用域，然后重启互联服务或手机。"
             level = StatusLevel.ERROR
+            line1 = "模块未激活"
+            line2 = "请在LSPosed中启用并勾选作用域"
+            line3 = "更新时间：—"
         } else if (lastNotif > 0 && now - lastNotif <= BridgeContract.DEVICE_CONNECTED_MS
             && !lastDevice.isNullOrEmpty()
         ) {
             title = "已连接 · $lastDevice"
             val age = friendlyAge(now - lastNotif)
-            val ageText = if (age == "刚刚") "刚刚更新" else "${age}前更新"
-            detail = "模块运行中，iPhone 通知正在同步（$ageText）"
+            val ageText = if (age == "刚刚") "刚刚" else "${age}前"
+            detail = "模块运行中，iPhone通知正在同步（${if (age == "刚刚") "刚刚更新" else "${age}前更新"}）"
             level = StatusLevel.OK
+            line1 = "模块运行中"
+            line2 = "iPhone通知正在同步"
+            line3 = "更新时间：$ageText"
         } else {
-            title = "模块已激活 · 等待 iPhone 通知"
-            detail = "模块运行中，但未检测到近期通知。请确认两台手机靠近、蓝牙已开启，且在 iPhone 上触发一条通知。"
+            title = "模块已激活 · 等待iPhone通知"
+            detail = "模块运行中，但未检测到近期通知。请确认两台手机靠近、蓝牙已开启，且在iPhone上触发一条通知。"
             level = StatusLevel.WARN
+            line1 = "模块运行中"
+            line2 = "等待iPhone通知"
+            line3 = "更新时间：暂无"
         }
 
         val uiVersion = miLinkVersion()
         if (!hooks.isNullOrEmpty() && heartbeat >= 0 && now - heartbeat <= BridgeContract.HEARTBEAT_FRESH_MS) {
-            detail += "\nHook 装载 $hooks" + if (uiVersion != null) " · 互联服务 $uiVersion" else ""
+            detail += "\nHook装载 $hooks" + if (uiVersion != null) " · 互联服务 $uiVersion" else ""
         }
 
         statusTitle = title
         statusDetail = detail
+        heroLine1 = line1
+        heroLine2 = line2
+        heroLine3 = line3
+        heroLine4 = line4
         statusLevel = level
         statusDetailFull = "$title\n\n$detail"
     }
@@ -505,7 +569,7 @@ class MainActivity : ComponentActivity() {
     private fun friendlyAge(millis: Long): String {
         val minutes = millis / 60_000L
         if (minutes < 1) return "刚刚"
-        if (minutes < 60) return "$minutes 分钟"
+        if (minutes < 60) return "${minutes}分钟"
         return "${minutes / 60} 小时"
     }
 
@@ -541,7 +605,7 @@ class MainActivity : ComponentActivity() {
             if (!TextUtils.isEmpty(item.appId)) appIds.add(item.appId)
         }
         if (appIds.isEmpty()) {
-            toast("还没有可拉取的应用，请先接收 iPhone 通知")
+            toast("还没有可拉取的应用，请先接收iPhone通知")
             return
         }
         pullingIcons = true
@@ -589,7 +653,7 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext
         val missing = LinkedHashSet<String>()
         for (item in history) {
-            if (item.appId.isEmpty()) continue
+            if (item.appId.isEmpty() || item.appId == packageName) continue
             if (autoFetchAttempted.contains(item.appId)) continue
             if (!IconStore.hasIcon(app, item.appId)) missing.add(item.appId)
         }
@@ -611,6 +675,42 @@ class MainActivity : ComponentActivity() {
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
                     reloadRequested.clear()
+                    loadData()
+                }
+            }
+        }
+    }
+
+    /** Background App Store name lookup for bundle ids without a built-in / installed name. */
+    private fun autoFetchNamesIfNeeded() {
+        if (nameFetchRunning) return
+        val app = applicationContext
+        val region = appStoreRegion
+        val missing = LinkedHashSet<String>()
+        for (item in history) {
+            val id = item.appId
+            if (id.isEmpty() || id == packageName) continue
+            if (nameFetchAttempted.contains(id)) continue
+            if (AppIconResolver.hasBuiltinName(id) || AppNameStore.hasCachedName(app, id)) continue
+            missing.add(id)
+        }
+        if (missing.isEmpty()) return
+        nameFetchRunning = true
+        nameFetchAttempted.addAll(missing)
+        val ids = ArrayList(missing)
+        iconIo.execute {
+            var fetched = 0
+            try {
+                for (appId in ids) {
+                    if (AppNameStore.fetchAndCache(app, appId, region) != null) fetched++
+                }
+            } finally {
+                nameFetchRunning = false
+            }
+            Log.i(TAG, "auto app name fetch done: fetched=$fetched of ${ids.size}")
+            if (fetched > 0) {
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
                     loadData()
                 }
             }
@@ -653,7 +753,7 @@ class MainActivity : ComponentActivity() {
                     reloadRequested.clear()
                     updateCustomPackCount()
                     loadData()
-                    toast("导入完成：$count 个自定义图标", long = true)
+                    toast("导入完成：${count}个自定义图标", long = true)
                 } else {
                     toast("导入失败：$error", long = true)
                 }
@@ -674,7 +774,7 @@ class MainActivity : ComponentActivity() {
 
     private fun rootErrorMessage(detail: String?): String {
         if (detail.isNullOrEmpty()) return "未获得授权"
-        if (detail.contains("NO_SU")) return "未找到 su（请确认已安装 KernelSU/Magisk）"
+        if (detail.contains("NO_SU")) return "未找到su（请确认已安装KernelSU/Magisk）"
         if (detail.contains("TIMEOUT")) return "等待授权超时"
         if (detail.contains("MILINK_FAIL")) return "保活守护进程启动失败"
         var compact = detail.replace('\n', ' ').trim()
@@ -707,16 +807,16 @@ class MainActivity : ComponentActivity() {
                 dialog = DialogState.ManualKeepAlive
             }
             else -> {
-                toast("正在请求 Root 权限…")
+                toast("正在请求Root权限…")
                 RootKeepAlive.applyAsync(this, true) { ok, detail ->
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         if (ok) {
                             RootKeepAlive.setMode(this, RootKeepAlive.MODE_ROOT)
                             keepAliveMode = RootKeepAlive.getMode(this)
-                            toast("后台保活已开启（Root 自动）")
+                            toast("后台保活已开启（Root自动）")
                         } else {
-                            toast("Root 自动保活失败：${rootErrorMessage(detail)}，可以改用手动设置", long = true)
+                            toast("Root自动保活失败：${rootErrorMessage(detail)}，可以改用手动设置", long = true)
                         }
                     }
                 }
@@ -740,13 +840,13 @@ class MainActivity : ComponentActivity() {
                 }
                 Log.i(TAG, "update check ok: latest=${info.tagName} current=${BuildConfig.VERSION_NAME} newer=${info.newer}")
                 if (!info.newer) {
-                    toast("已是最新版本 v${BuildConfig.VERSION_NAME}")
+                    toast("已是最新版本v${versionLabel()}")
                     return@post
                 }
                 var notes = info.body?.trim().orEmpty()
                 if (notes.length > 1400) notes = notes.take(1400) + "…"
                 val downloadUrl = if (!info.apkUrl.isNullOrEmpty()) info.apkUrl else info.htmlUrl
-                val message = "当前版本：v${BuildConfig.VERSION_NAME}\n最新版本：${info.tagName}\n\n$notes"
+                val message = "当前版本：v${versionLabel()}\n最新版本：${info.tagName}\n\n$notes"
                 dialog = DialogState.Update("发现新版本 ${info.tagName}", message, downloadUrl, info.htmlUrl)
             }
         }
@@ -764,6 +864,10 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------- data helpers
 
     private fun resolveAppLabel(appId: String): String {
+        // iOS bundle id is the single source of truth: App Store lookup cache first,
+        // then audited built-in names, and only then the installed Android app label.
+        AppNameStore.cachedName(this, appId)?.let { return it }
+        if (AppIconResolver.hasBuiltinName(appId)) return AppIconResolver.displayName(appId)
         val pkg = AppIconResolver.resolvePackage(this, appId)
         if (pkg != null) {
             try {
@@ -777,6 +881,9 @@ class MainActivity : ComponentActivity() {
 
     private fun resolveAppIcon(appId: String): Bitmap {
         IconStore.getCustomIcon(this, appId)?.let { return it }
+        // Prefer icons fetched by the exact iOS bundle id so a wrong Android alias
+        // can never permanently replace the real app icon.
+        IconStore.getCachedIcon(this, appId, appStoreRegion)?.let { return it }
         val pkg = AppIconResolver.resolvePackage(this, appId)
         if (pkg != null) {
             AppIconResolver.loadIcon(this, pkg)?.let { return it }
@@ -801,7 +908,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun keepAliveLabel(mode: String): String = when (mode) {
-        RootKeepAlive.MODE_ROOT -> "Root 自动"
+        RootKeepAlive.MODE_ROOT -> "Root"
         RootKeepAlive.MODE_MANUAL -> "手动设置"
         else -> "关闭"
     }
@@ -827,8 +934,9 @@ class MainActivity : ComponentActivity() {
 
     private enum class SettingsSubPage(val title: String, val subtitle: String) {
         THEME("外观模式", "跟随系统、浅色或深色外观"),
-        REGION("App Store 地区", "选择拉取官方图标使用的 App Store 地区"),
-        KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式")
+        REGION("App Store地区", "选择拉取官方图标使用的App Store地区"),
+        KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式"),
+        EXPERIMENTAL("实验性功能", "")
     }
 
     private sealed interface DialogState {
@@ -836,6 +944,9 @@ class MainActivity : ComponentActivity() {
         data object Status : DialogState
         data object ClearCustomPack : DialogState
         data object ClearHistory : DialogState
+        data object HistoryTime : DialogState
+        data object HistoryTimeCustom : DialogState
+        data object HistoryRetention : DialogState
         data object FromName : DialogState
         data class Update(
             val title: String,
@@ -943,7 +1054,7 @@ class MainActivity : ComponentActivity() {
             if (subPage == null) {
                 GlassTopAppBar(
                     title = "通知互联",
-                    subtitle = "MiLink Bridge · v${BuildConfig.VERSION_NAME}",
+                    subtitle = "MiLink Bridge · v${versionLabel()}",
                     expandable = false,
                     progressiveBlur = true,
                     backdrop = pageBackdrop,
@@ -1013,6 +1124,9 @@ class MainActivity : ComponentActivity() {
         var boundsTick by remember { mutableIntStateOf(0) }
         var dragging by remember { mutableStateOf(false) }
         var hoverIndex by remember { mutableIntStateOf(selectedIndex) }
+        // pointerInput(vertical) 的手势闭包不会随重组刷新，必须通过 State 读取最新的选中项，
+        // 否则在非首个标签页拖动后松手时，target == 当前标签却被旧值判成“不同”，导致滑块卡在中间。
+        val currentSelected by rememberUpdatedState(selectedIndex)
         val dragStart = remember { mutableFloatStateOf(0f) }
         val dragEnd = remember { mutableFloatStateOf(0f) }
         val indicatorSpring = remember {
@@ -1071,7 +1185,7 @@ class MainActivity : ComponentActivity() {
                     onDragStart = {
                         if (indicatorReady) {
                             dragging = true
-                            hoverIndex = selectedIndex
+                            hoverIndex = currentSelected
                             dragStart.floatValue = indicatorStart.value
                             dragEnd.floatValue = indicatorEnd.value
                         }
@@ -1083,7 +1197,7 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 indicatorStart.snapTo(dragStart.floatValue)
                                 indicatorEnd.snapTo(dragEnd.floatValue)
-                                if (hoverIndex != selectedIndex) onSelect(hoverIndex)
+                                if (hoverIndex != currentSelected) onSelect(hoverIndex)
                                 else if (target != null) {
                                     coroutineScope {
                                         launch { indicatorStart.animateTo(axisStart(target), indicatorSpring) }
@@ -1101,7 +1215,7 @@ class MainActivity : ComponentActivity() {
                                 indicatorStart.snapTo(dragStart.floatValue)
                                 indicatorEnd.snapTo(dragEnd.floatValue)
                                 val bounds = itemBounds.getOrNull(target)
-                                if (target != selectedIndex) {
+                                if (target != currentSelected) {
                                     onSelect(target)
                                 } else if (bounds != null) {
                                     coroutineScope {
@@ -1146,8 +1260,14 @@ class MainActivity : ComponentActivity() {
             DOCK_TABS.forEachIndexed { index, label ->
                 val selected = index == activeIndex
                 val tint = if (selected) onSurface else onSurface.copy(alpha = 0.55f)
+                val itemWidth = if (showLabels) 96.dp else 72.dp
+                val itemHeight = if (showLabels) 56.dp else 40.dp
                 Column(
                     modifier = Modifier
+                        .then(
+                            if (vertical) Modifier.height(itemHeight).width(96.dp)
+                            else Modifier.width(itemWidth)
+                        )
                         .onGloballyPositioned { coords ->
                             val rect = coords.boundsInParent()
                             if (itemBounds[index] != rect) {
@@ -1167,8 +1287,9 @@ class MainActivity : ComponentActivity() {
                                 } while (event.changes.any { it.pressed })
                             }
                         }
-                        .padding(horizontal = 18.dp, vertical = if (showLabels) 7.dp else 9.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .padding(vertical = if (showLabels) 7.dp else 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     DockGlyph(
                         index = index,
@@ -1371,30 +1492,62 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .background(statusLevel.color(), CircleShape)
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = statusTitle,
-                                style = MiuixTheme.textStyles.headline2,
-                                color = onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .background(statusLevel.color(), CircleShape)
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = heroLine1,
+                                    style = MiuixTheme.textStyles.headline2,
+                                    color = onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (heroLine2.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .background(statusLevel.color(), CircleShape)
+                                    )
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        text = heroLine2,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (heroLine3.isNotEmpty()) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = heroLine3,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = secondary.copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(start = 16.dp),
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (heroLine4.isNotEmpty()) {
+                                Spacer(Modifier.height(1.dp))
+                                Text(
+                                    text = heroLine4,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = secondary.copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(start = 16.dp),
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = statusDetail,
-                            style = MiuixTheme.textStyles.body2,
-                            color = secondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
@@ -1468,21 +1621,24 @@ class MainActivity : ComponentActivity() {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                         Text(
-                            text = "App Store 图标库",
+                            text = "App Store图标库",
                             style = MiuixTheme.textStyles.headline2,
                             color = MiuixTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "按 iOS 包名从所选地区的 App Store 拉取官方图标并缓存到本机，已有图标不会重复下载，切换地区也不会丢失已有图标",
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            text = "按iOS包名从App Store下载官方图标并保存在本机",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip
                         )
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingSwitchRow(
                         title = "自动拉取图标",
-                        summary = "自动为新出现的应用补全图标：先中国大陆、后美国 App Store；已有图标不会重复下载",
+                        summary = "有新应用时自动补全图标\n已有图标不会重复下载",
                         checked = autoIconEnabled,
                         onCheckedChange = { checked ->
                             autoIconEnabled = checked
@@ -1508,7 +1664,7 @@ class MainActivity : ComponentActivity() {
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
-                        title = "App Store 地区",
+                        title = "App Store地区",
                         summary = null,
                         value = regionName(appStoreRegion),
                         onClick = { settingsSubPage = SettingsSubPage.REGION }
@@ -1526,14 +1682,14 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "导入 ZIP 图标包：图片文件名即 iOS 包名（如 com.tencent.xin.png、com.taobao.fleamarket.webp），支持 PNG/JPG/WEBP。自定义图标优先于已安装应用图标、App Store 缓存与在线拉取",
+                        text = "导入ZIP图标包，图片文件名即iOS包名\n（如com.tencent.xin.png）\n支持PNG/JPG/WEBP。自定义图标优先使用",
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = if (customPackCount > 0) {
-                            "已导入 $customPackCount 个自定义图标（优先于已安装应用图标与在线图标）"
+                            "已导入 ${customPackCount}个自定义图标（优先于已安装应用图标与在线图标）"
                         } else {
                             "尚未导入自定义图标包"
                         },
@@ -1550,7 +1706,7 @@ class MainActivity : ComponentActivity() {
                             enabled = !importingPack,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (importingPack) "正在导入…" else "导入 ZIP 图标包")
+                            Text(if (importingPack) "正在导入…" else "导入ZIP图标包")
                         }
                         if (customPackCount > 0) {
                             Spacer(Modifier.width(10.dp))
@@ -1566,72 +1722,72 @@ class MainActivity : ComponentActivity() {
         item(key = "title_general") { SectionHeader("通用") }
         item(key = "card_dedup") {
             GlassCardBox(backdrop) {
-                SettingSwitchRow(
-                    title = "通知去重",
-                    summary = "跳过与小米本机已有通知相同、或重复重推的 iPhone 镜像通知",
-                    extra = "原理：先与小米本机近期通知做文本相似度比对，忽略“新消息：”等前缀和标点；同一条通知被重推时，再按设备、应用、时间与内容生成的指纹识别并跳过。",
-                    checked = dedupEnabled,
-                    onCheckedChange = { checked ->
-                        dedupEnabled = checked
-                        saveConfig()
-                        toast(if (checked) "已开启通知去重" else "已关闭通知去重")
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingSwitchRow(
+                        title = "通知去重",
+                        summary = "跳过本机已有的相同通知和重复推送的通知",
+                        checked = dedupEnabled,
+                        onCheckedChange = { checked ->
+                            dedupEnabled = checked
+                            saveConfig()
+                            toast(if (checked) "已开启通知去重" else "已关闭通知去重")
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "本地保存通知记录",
+                        summary = "设置通知记录在本机保存的天数（1–30 天），也可以改为永久保存",
+                        value = if (historyRetentionForever) "永久保存" else "${historyRetentionDays} 天",
+                        onClick = {
+                            retentionDraft = historyRetentionDays.toString()
+                            retentionForeverDraft = historyRetentionForever
+                            dialog = DialogState.HistoryRetention
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "通知标题中的设备名称",
+                        summary = "自定义通知标题竖线后显示的设备名称，例如改成iPhone；留空则使用真实设备名",
+                        value = if (fromName.isEmpty()) "跟随设备名称" else fromName,
+                        onClick = {
+                            fromNameDraft = fromName
+                            dialog = DialogState.FromName
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { sendTestNotification() }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "发送测试通知",
+                                style = MiuixTheme.textStyles.headline2,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "直接模拟一条来自iPhone的通知（不经过iPhone），预览通知标题竖线后的设备名称和通知样式",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SelectorChip("发送")
                     }
-                )
-            }
-        }
-        item(key = "card_debug") {
-            GlassCardBox(backdrop) {
-                SettingSwitchRow(
-                    title = "调试模式",
-                    summary = "服务重启或蓝牙重连后重新展示 iPhone 当前的全部通知，并跳过所有去重。仅用于调试，日常使用建议关闭",
-                    extra = "日常关闭时：MiLink 重连后重新推送的旧通知会按 iPhone 原始通知时间自动过滤，不再成批刷屏。",
-                    checked = debugRepush,
-                    onCheckedChange = { checked ->
-                        debugRepush = checked
-                        saveConfig()
-                        toast(
-                            if (checked) "已开启调试模式：服务重启后将重推全部通知"
-                            else "已关闭调试模式：重启后不再重推旧通知"
-                        )
-                    }
-                )
+                }
             }
         }
         item(key = "card_keepalive") {
             GlassCardBox(backdrop) {
                 SettingsNavRow(
                     title = "后台保活",
-                    summary = "可选 Root 自动或手动设置（无需 Root）。Root 方式会请求权限并把互联服务加入电池优化白名单、允许后台运行、降低进程回收优先级；手动方式会引导你在系统设置里逐项允许后台运行",
+                    summary = "让互联服务保持在后台运行\n支持Root或手动引导方式",
                     value = keepAliveLabel(keepAliveMode),
                     onClick = { settingsSubPage = SettingsSubPage.KEEP_ALIVE }
-                )
-            }
-        }
-        item(key = "card_dock_labels") {
-            GlassCardBox(backdrop) {
-                SettingSwitchRow(
-                    title = "显示导航栏文字",
-                    summary = "在底部 Dock 栏图标下方显示「设置 / 应用开关 / 通知历史」文字；关闭后只显示图标",
-                    checked = dockShowLabels,
-                    onCheckedChange = { checked ->
-                        dockShowLabels = checked
-                        prefs().edit().putBoolean(KEY_DOCK_LABELS, checked).apply()
-                    }
-                )
-            }
-        }
-        item(key = "card_lock_portrait") {
-            GlassCardBox(backdrop) {
-                SettingSwitchRow(
-                    title = "锁定竖屏",
-                    summary = "使用本应用时禁止自动旋转为横屏；关闭后跟随系统自动旋转，横屏时 Dock 栏会停靠在屏幕左侧",
-                    checked = lockPortrait,
-                    onCheckedChange = { checked ->
-                        lockPortrait = checked
-                        prefs().edit().putBoolean(KEY_LOCK_PORTRAIT, checked).apply()
-                        applyOrientation()
-                        toast(if (checked) "已锁定竖屏" else "已允许自动旋转")
-                    }
                 )
             }
         }
@@ -1640,9 +1796,31 @@ class MainActivity : ComponentActivity() {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     SettingsNavRow(
                         title = "外观模式",
-                        summary = "跟随系统 / 浅色模式 / 深色模式",
+                        summary = "跟随系统、浅色或深色",
                         value = themeLabel(themeMode),
                         onClick = { settingsSubPage = SettingsSubPage.THEME }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingSwitchRow(
+                        title = "显示导航栏文字",
+                        summary = "在Dock栏图标下方显示文字，关闭后只显示图标",
+                        checked = dockShowLabels,
+                        onCheckedChange = { checked ->
+                            dockShowLabels = checked
+                            prefs().edit().putBoolean(KEY_DOCK_LABELS, checked).apply()
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingSwitchRow(
+                        title = "锁定竖屏",
+                        summary = "使用本应用时保持竖屏；关闭后跟随系统旋转，横屏时Dock会靠在左侧",
+                        checked = lockPortrait,
+                        onCheckedChange = { checked ->
+                            lockPortrait = checked
+                            prefs().edit().putBoolean(KEY_LOCK_PORTRAIT, checked).apply()
+                            applyOrientation()
+                            toast(if (checked) "已锁定竖屏" else "已允许自动旋转")
+                        }
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     Row(
@@ -1660,7 +1838,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "当前版本 v${BuildConfig.VERSION_NAME}，从 GitHub Releases 获取最新版本",
+                                text = "当前版本v${versionLabel()}，从GitHub获取最新版本",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                             )
@@ -1671,37 +1849,31 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        item(key = "title_notification_display") { SectionHeader("通知显示") }
-        item(key = "card_from_name") {
+        item(key = "card_experimental_debug") {
             GlassCardBox(backdrop) {
-                SettingsNavRow(
-                    title = "「来自」显示的设备名称",
-                    summary = "自定义 iPhone 通知标题后缀与「来自 …」中显示的设备名称，例如改成 iPhone；留空则使用设备真实名称",
-                    value = if (fromName.isEmpty()) "跟随设备名称" else "来自 $fromName",
-                    onClick = {
-                        fromNameDraft = fromName
-                        dialog = DialogState.FromName
-                    }
-                )
-            }
-        }
-        item(key = "title_experimental") { SectionHeader("试验性功能") }
-        item(key = "card_flip_auto_inner") {
-            GlassCardBox(backdrop) {
-                SettingSwitchRow(
-                    title = "折叠时自动互通内屏桌面",
-                    summary = "MIX Flip 2 与 iPhone 互通桌面（妙享桌面）时，合盖状态下自动改用内屏桌面继续投屏，展开或断开后恢复",
-                    extra = "需在 LSPosed 中为本模块勾选「妙享桌面」作用域并重启妙享桌面；仅对折叠屏生效，实验性功能，可能增加耗电与发热。",
-                    checked = flipAutoInner,
-                    onCheckedChange = { checked ->
-                        flipAutoInner = checked
-                        saveConfig()
-                        toast(
-                            if (checked) "已开启：折叠时自动切换内屏桌面（请在 LSPosed 中勾选妙享桌面作用域）"
-                            else "已关闭折叠自动切换内屏桌面"
-                        )
-                    }
-                )
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingsNavRow(
+                        title = "实验性功能",
+                        summary = null,
+                        value = null,
+                        onClick = { settingsSubPage = SettingsSubPage.EXPERIMENTAL }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingSwitchRow(
+                        title = "调试模式",
+                        summary = "重连后重新显示iPhone当前全部通知，并跳过去重；日常使用建议关闭",
+                        extra = "仅用于排查通知问题。",
+                        checked = debugRepush,
+                        onCheckedChange = { checked ->
+                            debugRepush = checked
+                            saveConfig()
+                            toast(
+                                if (checked) "已开启调试模式：服务重启后将重推全部通知"
+                                else "已关闭调试模式：重启后不再重推旧通知"
+                            )
+                        }
+                    )
+                }
             }
         }
         item(key = "footer_settings") { FooterNote() }
@@ -1718,7 +1890,7 @@ class MainActivity : ComponentActivity() {
         if (stats.isEmpty()) {
             item(key = "empty_apps") {
                 GlassCardBox(backdrop) {
-                    EmptyHint("还没有来自 iPhone 的通知\n在 iPhone 上触发任意应用通知后，这里会出现对应的应用开关")
+                    EmptyHint("还没有来自iPhone的通知\n在iPhone上触发任意应用通知后，这里会出现对应的应用开关")
                 }
             }
         } else {
@@ -1733,7 +1905,7 @@ class MainActivity : ComponentActivity() {
                                 HorizontalDivider(modifier = Modifier.padding(start = 66.dp))
                             }
                             val enabled = !disabledApps.contains(stat.appId)
-                            val label = remember(stat.appId) { resolveAppLabel(stat.appId) }
+                            val label = remember(stat.appId, tick) { resolveAppLabel(stat.appId) }
                             val icon = remember(stat.appId, tick, themeRegion, packCount) {
                                 resolveAppIcon(stat.appId)
                             }
@@ -1765,7 +1937,7 @@ class MainActivity : ComponentActivity() {
         }
         item(key = "apps_footnote") {
             Text(
-                text = "关闭开关后，该应用后续来自 iPhone 的通知不会显示在小米通知栏，历史记录仍会保留并标记为「已拦截」。",
+                text = "关闭开关后，该应用后续来自iPhone的通知不会显示在小米通知栏，历史记录仍会保留并标记为「已拦截」。",
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.52f),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -1776,15 +1948,32 @@ class MainActivity : ComponentActivity() {
 
     private fun LazyListScope.historyTabContent(backdrop: LayerBackdrop) {
         item(key = "history_header") {
-            SectionHeaderWithAction("iPhone 通知记录", "清空记录") {
+            SectionHeaderWithAction("iPhone通知记录", "清空记录") {
                 dialog = DialogState.ClearHistory
             }
         }
-        val shown = history.take(100)
+        item(key = "history_filters") { HistoryFilterCard(backdrop) }
+        val now = System.currentTimeMillis()
+        val cutoff = when {
+            historyRangeMinutes == 0 -> Long.MIN_VALUE
+            historyRangeMinutes < 0 -> startOfToday()
+            else -> now - historyRangeMinutes * 60_000L
+        }
+        val query = historyAppQuery.trim()
+        val filtered = history.filter { item ->
+            val inRange = item.time >= cutoff
+            val matchesApp = query.isEmpty() ||
+                resolveAppLabel(item.appId).contains(query, ignoreCase = true)
+            inRange && matchesApp
+        }
+        val shown = filtered.take(100)
         if (shown.isEmpty()) {
             item(key = "history_empty") {
                 GlassCardBox(backdrop) {
-                    EmptyHint("暂时没有通知记录\n收到 iPhone 通知后会自动记录在这里，最多保留最近 300 条")
+                    EmptyHint(
+                        if (history.isEmpty()) "暂时没有通知记录\n收到iPhone通知后会自动记录在这里，最多保留最近 300 条"
+                        else "没有符合筛选条件的记录\n可以调整时间范围或应用名称"
+                    )
                 }
             }
         } else {
@@ -1798,7 +1987,7 @@ class MainActivity : ComponentActivity() {
                             if (index > 0) {
                                 HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
                             }
-                            val label = remember(item.appId) { resolveAppLabel(item.appId) }
+                            val label = remember(item.appId, tick) { resolveAppLabel(item.appId) }
                             val icon = remember(item.appId, tick, themeRegion, packCount) {
                                 resolveAppIcon(item.appId)
                             }
@@ -1809,6 +1998,113 @@ class MainActivity : ComponentActivity() {
             }
         }
         item(key = "footer_history") { FooterNote() }
+    }
+
+    private fun historyRangeLabel(minutes: Int): String = when {
+        minutes == 0 -> "全部时间"
+        minutes == -1 -> "今天"
+        minutes > 0 && minutes % 1440 == 0 -> "近 ${minutes / 1440} 天"
+        minutes > 0 && minutes % 60 == 0 -> "近 ${minutes / 60} 小时"
+        minutes > 0 -> "近${minutes}分钟"
+        else -> "全部时间"
+    }
+
+    @Composable
+    private fun HistoryFilterCard(backdrop: LayerBackdrop) {
+        val onSurface = MiuixTheme.colorScheme.onSurface
+        val accent = chipAccent()
+        GlassCardBox(backdrop) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(onSurface.copy(alpha = 0.06f))
+                        .clickable { dialog = DialogState.HistoryTime }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = historyRangeLabel(historyRangeMinutes),
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ChevronDownGlyph(color = onSurface.copy(alpha = 0.45f))
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(onSurface.copy(alpha = 0.06f))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicTextField(
+                        value = historyAppQuery,
+                        onValueChange = { historyAppQuery = it },
+                        singleLine = true,
+                        textStyle = MiuixTheme.textStyles.footnote1.copy(color = onSurface),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { innerTextField ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (historyAppQuery.isEmpty()) {
+                                    Text(
+                                        text = "按应用名称筛选",
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = onSurface.copy(alpha = 0.42f),
+                                        maxLines = 1
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
+                    )
+                    if (historyAppQuery.isNotEmpty()) {
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable { historyAppQuery = "" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "×",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = onSurface.copy(alpha = 0.55f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ChevronDownGlyph(color: Color) {
+        Canvas(modifier = Modifier.size(14.dp)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.2f, size.height * 0.36f)
+                lineTo(size.width * 0.5f, size.height * 0.66f)
+                lineTo(size.width * 0.8f, size.height * 0.36f)
+            }
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
     }
 
     private fun buildAppStats(items: List<HistoryItem>): List<AppStat> {
@@ -2033,9 +2329,31 @@ class MainActivity : ComponentActivity() {
     private fun SettingsSubPageContent(subPage: SettingsSubPage, backdrop: LayerBackdrop) {
         val onSurface = MiuixTheme.colorScheme.onSurface
         val accent = chipAccent()
+        if (subPage == SettingsSubPage.EXPERIMENTAL) {
+            GlassCardBox(backdrop) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingSwitchRow(
+                        title = "折叠时自动互通内屏桌面",
+                        summary = "和iPhone互通桌面时，合盖后自动切到内屏桌面继续显示，展开或断开后恢复",
+                        extra = "仅限Mix Flip系列可用，普通设备及Fold请谨慎开启。需在LSPosed中为模块勾选「妙享桌面」作用域；可能增加耗电和发热。",
+                        checked = flipAutoInner,
+                        onCheckedChange = { checked ->
+                            flipAutoInner = checked
+                            saveConfig()
+                            toast(
+                                if (checked) "已开启：折叠时自动切换内屏桌面（请在LSPosed中勾选妙享桌面作用域）"
+                                else "已关闭折叠自动切换内屏桌面"
+                            )
+                        }
+                    )
+                }
+            }
+            return
+        }
         val options: List<SubOption> = when (subPage) {
+            SettingsSubPage.EXPERIMENTAL -> emptyList()
             SettingsSubPage.THEME -> {
-                val summaries = arrayOf("跟随系统设置自动切换浅色或深色", "始终使用浅色外观", "始终使用深色外观")
+                val summaries = arrayOf("跟随系统自动切换", "始终使用浅色", "始终使用深色")
                 val current = THEME_VALUES.indexOf(themeMode).coerceAtLeast(0)
                 THEME_VALUES.indices.map { index ->
                     SubOption(
@@ -2056,12 +2374,12 @@ class MainActivity : ComponentActivity() {
                 REGION_CODES.indices.map { index ->
                     SubOption(
                         title = REGION_NAMES[index],
-                        summary = if (index == current) "当前用于拉取 App Store 图标" else null,
+                        summary = if (index == current) "当前用于拉取App Store图标" else null,
                         selected = index == current,
                         onClick = {
                             appStoreRegion = IconStore.normalizeRegion(REGION_CODES[index])
                             saveConfig()
-                            toast("已切换 App Store 地区：${REGION_NAMES[index]}")
+                            toast("已切换App Store地区：${REGION_NAMES[index]}")
                         }
                     )
                 }
@@ -2072,11 +2390,11 @@ class MainActivity : ComponentActivity() {
                     RootKeepAlive.MODE_MANUAL -> 2
                     else -> 0
                 }
-                val titles = arrayOf("关闭", "Root 自动保活", "手动设置（无需 Root）")
+                val titles = arrayOf("关闭", "Root自动保活", "手动设置（无需Root）")
                 val summaries = arrayOf(
-                    "不使用额外的后台保活机制",
-                    "请求 Root 权限，把互联服务加入电池优化白名单、允许后台运行并降低进程回收优先级",
-                    "无需 Root，引导你在系统设置里逐项允许后台运行"
+                    "不使用额外的保活方式",
+                    "请求Root权限，自动把互联服务加入白名单并允许后台运行",
+                    "无需Root，按引导在系统设置里逐项开启"
                 )
                 titles.indices.map { index ->
                     SubOption(
@@ -2324,10 +2642,10 @@ class MainActivity : ComponentActivity() {
         val target = Calendar.getInstance()
         target.timeInMillis = time
         val pattern = when {
-            now.get(Calendar.YEAR) != target.get(Calendar.YEAR) -> "yyyy年M月d日 HH:mm"
+            now.get(Calendar.YEAR) != target.get(Calendar.YEAR) -> "yyyy年M月d日HH:mm"
             now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR) -> "HH:mm"
             now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR) == 1 -> "'昨天' HH:mm"
-            else -> "M月d日 HH:mm"
+            else -> "M月d日HH:mm"
         }
         return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(time))
     }
@@ -2340,7 +2658,7 @@ class MainActivity : ComponentActivity() {
         when (current) {
             DialogState.ManualKeepAlive -> GlassDialog(
                 title = "手动设置后台保活",
-                summary = "无需 Root，按下面步骤在系统设置里手动允许后台运行：\n\n"
+                summary = "无需Root，按下面步骤在系统设置里手动允许后台运行：\n\n"
                         + "1. 打开「小米互联服务」的应用信息 → 省电策略 / 电池 → 设为「无限制」，自启动设为允许\n"
                         + "2. 打开「MiLink Bridge」的应用信息，同样设为「无限制」并允许自启动\n"
                         + "3. 电池优化里把这两个应用设为「不优化」\n"
@@ -2408,7 +2726,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.ClearCustomPack -> GlassDialog(
                 title = "清除自定义图标包",
-                summary = "将删除已导入的 $customPackCount 个自定义图标，恢复使用已安装应用图标、缓存与在线图标。",
+                summary = "将删除已导入的 ${customPackCount}个自定义图标，恢复使用已安装应用图标、缓存与在线图标。",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -2423,7 +2741,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.ClearHistory -> GlassDialog(
                 title = "清空通知历史？",
-                summary = "将删除全部已记录的 iPhone 通知，应用开关不受影响。",
+                summary = "将删除全部已记录的iPhone通知，应用开关不受影响。",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -2440,9 +2758,292 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+            DialogState.HistoryTime -> GlassDialog(
+                title = "筛选时间范围",
+                summary = "只显示所选时间范围内收到的通知记录，最长可筛选近 15 天。",
+                show = true,
+                backdrop = backdrop,
+                onDismissRequest = { dialog = null }
+            ) {
+                val accent = chipAccent()
+                val onSurface = MiuixTheme.colorScheme.onSurface
+                val presets = listOf(
+                    0 to "全部时间",
+                    -1 to "今天",
+                    3 * 1440 to "近 3 天",
+                    7 * 1440 to "近 7 天",
+                    15 * 1440 to "近 15 天"
+                )
+                val isCustom = historyRangeMinutes > 0 &&
+                    presets.none { it.first == historyRangeMinutes }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    presets.forEach { (minutes, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    historyRangeMinutes = minutes
+                                    dialog = null
+                                }
+                                .padding(horizontal = 8.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = label,
+                                style = MiuixTheme.textStyles.body1,
+                                color = onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (historyRangeMinutes == minutes) {
+                                CheckGlyph(color = accent)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                val current = if (isCustom) historyRangeMinutes else 60
+                                historyCustomUnitHours = current >= 60 && current % 60 == 0
+                                historyCustomDraft = if (historyCustomUnitHours) {
+                                    (current / 60).toString()
+                                } else {
+                                    current.toString()
+                                }
+                                dialog = DialogState.HistoryTimeCustom
+                            }
+                            .padding(horizontal = 8.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "自定义…",
+                                style = MiuixTheme.textStyles.body1,
+                                color = onSurface
+                            )
+                            Text(
+                                text = if (isCustom) historyRangeLabel(historyRangeMinutes)
+                                else "可填写分钟或小时，最长 15 天",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = onSurface.copy(alpha = 0.55f)
+                            )
+                        }
+                        if (isCustom) {
+                            CheckGlyph(color = accent)
+                        } else {
+                            ChevronRightGlyph(color = onSurface.copy(alpha = 0.36f))
+                        }
+                    }
+                }
+            }
+            DialogState.HistoryTimeCustom -> {
+                val accent = chipAccent()
+                val onSurface = MiuixTheme.colorScheme.onSurface
+                GlassDialog(
+                    title = "自定义时间范围",
+                    summary = "填写数字并选择单位，最长可筛选 15 天（360 小时 / 21600 分钟）。",
+                    show = true,
+                    backdrop = backdrop,
+                    onDismissRequest = { dialog = DialogState.HistoryTime }
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(onSurface.copy(alpha = 0.06f))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            BasicTextField(
+                                value = historyCustomDraft,
+                                onValueChange = { value ->
+                                    if (value.length <= 5 && value.all { it.isDigit() }) {
+                                        historyCustomDraft = value
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = MiuixTheme.textStyles.body1.copy(color = onSurface),
+                                cursorBrush = SolidColor(accent),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { innerTextField ->
+                                    Box {
+                                        if (historyCustomDraft.isEmpty()) {
+                                            Text(
+                                                text = "例如：30",
+                                                style = MiuixTheme.textStyles.body1,
+                                                color = onSurface.copy(alpha = 0.4f)
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            listOf(false to "分钟", true to "小时").forEach { (hours, label) ->
+                                val selected = historyCustomUnitHours == hours
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (selected) accent.copy(alpha = 0.14f)
+                                            else onSurface.copy(alpha = 0.06f)
+                                        )
+                                        .clickable { historyCustomUnitHours = hours }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MiuixTheme.textStyles.body1,
+                                        color = if (selected) accent else onSurface.copy(alpha = 0.72f)
+                                    )
+                                }
+                                if (!hours) Spacer(Modifier.width(8.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        DialogButtons(
+                            confirmText = "确定",
+                            onConfirm = confirm@{
+                                val raw = historyCustomDraft.trim().toIntOrNull()
+                                if (raw == null || raw <= 0) {
+                                    toast("请输入大于 0 的数字")
+                                    return@confirm
+                                }
+                                val minutes = if (historyCustomUnitHours) raw * 60 else raw
+                                if (minutes > 15 * 24 * 60) {
+                                    toast("最长只能筛选近 15 天")
+                                    return@confirm
+                                }
+                                historyRangeMinutes = minutes
+                                dialog = null
+                            }
+                        )
+                    }
+                }
+            }
+            DialogState.HistoryRetention -> {
+                val accent = chipAccent()
+                val onSurface = MiuixTheme.colorScheme.onSurface
+                GlassDialog(
+                    title = "本地保存通知记录",
+                    summary = "填写保存天数（1–30 天），也可以改为永久保存；超出期限的记录会自动清理。",
+                    show = true,
+                    backdrop = backdrop,
+                    onDismissRequest = { dialog = null }
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(onSurface.copy(alpha = 0.06f))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicTextField(
+                                value = retentionDraft,
+                                onValueChange = { value ->
+                                    if (value.length <= 2 && value.all { it.isDigit() }) {
+                                        retentionDraft = value
+                                        retentionForeverDraft = false
+                                    }
+                                },
+                                singleLine = true,
+                                enabled = !retentionForeverDraft,
+                                textStyle = MiuixTheme.textStyles.body1.copy(
+                                    color = if (retentionForeverDraft) onSurface.copy(alpha = 0.35f) else onSurface
+                                ),
+                                cursorBrush = SolidColor(accent),
+                                modifier = Modifier.weight(1f),
+                                decorationBox = { innerTextField ->
+                                    Box {
+                                        if (retentionDraft.isEmpty()) {
+                                            Text(
+                                                text = "例如：30",
+                                                style = MiuixTheme.textStyles.body1,
+                                                color = onSurface.copy(alpha = 0.4f)
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                            Text(
+                                text = "天",
+                                style = MiuixTheme.textStyles.body1,
+                                color = if (retentionForeverDraft) onSurface.copy(alpha = 0.35f) else onSurface
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { retentionForeverDraft = !retentionForeverDraft }
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "永久保存（不按天数清理）",
+                                style = MiuixTheme.textStyles.body1,
+                                color = onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(checked = retentionForeverDraft, onCheckedChange = { checked ->
+                                retentionForeverDraft = checked
+                            })
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        DialogButtons(
+                            confirmText = "保存",
+                            onConfirm = confirm@{
+                                if (retentionForeverDraft) {
+                                    historyRetentionForever = true
+                                    prefs().edit()
+                                        .putBoolean(BridgeContract.PREF_HISTORY_RETENTION_FOREVER, true)
+                                        .apply()
+                                    dialog = null
+                                    loadData()
+                                    toast("已设为永久保存通知记录")
+                                    return@confirm
+                                }
+                                val days = retentionDraft.trim().toIntOrNull()
+                                if (days == null || days !in 1..30) {
+                                    toast("请输入 1–30 之间的天数")
+                                    return@confirm
+                                }
+                                historyRetentionDays = days
+                                historyRetentionForever = false
+                                prefs().edit()
+                                    .putInt(BridgeContract.PREF_HISTORY_RETENTION_DAYS, days)
+                                    .putBoolean(BridgeContract.PREF_HISTORY_RETENTION_FOREVER, false)
+                                    .apply()
+                                try {
+                                    val cutoff = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
+                                    contentResolver.delete(
+                                        BridgeContract.URI_HISTORY,
+                                        "time<?",
+                                        arrayOf(cutoff.toString())
+                                    )
+                                } catch (_: Throwable) {
+                                }
+                                dialog = null
+                                loadData()
+                                toast("通知记录将保存 ${days}天")
+                            }
+                        )
+                    }
+                }
+            }
             DialogState.FromName -> GlassDialog(
-                title = "「来自」显示的设备名称",
-                summary = "修改后，新收到的 iPhone 通知标题后缀与「来自 …」提示会改用这里的名称；留空则使用设备真实名称。",
+                title = "通知标题中的设备名称",
+                summary = "修改后，新收到的iPhone通知标题竖线后的设备名称会改用这里的名称；留空则使用设备真实名称。",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -2481,7 +3082,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(10.dp))
                     val previewName = fromNameDraft.trim().ifEmpty { "iPhone 17 Pro Max" }
                     Text(
-                        text = "预览：来自 $previewName  ·  通知标题后缀 | $previewName",
+                        text = "预览：测试消息  |  $previewName",
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                     )
@@ -2495,7 +3096,7 @@ class MainActivity : ComponentActivity() {
                             dialog = null
                             toast(
                                 if (value.isEmpty()) "已恢复使用设备真实名称"
-                                else "通知来源将显示为「来自 $value」"
+                                else "通知标题将显示为「测试消息 | $value」"
                             )
                         }
                     )
@@ -2539,7 +3140,7 @@ class MainActivity : ComponentActivity() {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Release 页面")
+                        Text("Release页面")
                     }
                     Spacer(Modifier.height(6.dp))
                     TextButton(
@@ -2584,7 +3185,7 @@ class MainActivity : ComponentActivity() {
         private const val THEME_DARK = "dark"
         private val THEME_VALUES = arrayOf(THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
         private val THEME_NAMES = arrayOf("跟随系统", "浅色模式", "深色模式")
-        private val DOCK_TABS = listOf("设置", "应用开关", "通知历史")
+        private val DOCK_TABS = listOf("模块设置", "应用开关", "通知历史")
 
         private const val MI_LINK_PACKAGE = "com.milink.service"
         private val REGION_CODES = arrayOf("cn", "hk", "tw", "us", "jp", "kr", "sg", "gb", "de", "fr")

@@ -89,6 +89,12 @@ final class IconHooks {
                                 return custom;
                             }
                             String pkg = AppIconResolver.resolvePackage(context, appId);
+                            Bitmap cached = IconStore.getCachedIcon(context, appId,
+                                    BridgeClient.getRegion());
+                            if (cached != null) {
+                                Log.i(TAG, "[icon] " + appId + " -> appstore-cache");
+                                return cached;
+                            }
                             if (pkg != null) {
                                 Bitmap icon = AppIconResolver.loadIcon(context, pkg);
                                 if (icon != null) {

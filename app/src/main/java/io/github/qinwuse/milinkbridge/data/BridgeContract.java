@@ -99,4 +99,10 @@ public final class BridgeContract {
     public static final String DEFAULT_REGION = "cn";
 
     public static final int MAX_HISTORY = 300;
+
+    /** Shared preferences used by the UI process for local-only settings. */
+    public static final String PREFS_NAME = "milinkbridge_ui";
+    public static final String PREF_HISTORY_RETENTION_DAYS = "history_retention_days";
+    public static final String PREF_HISTORY_RETENTION_FOREVER = "history_retention_forever";
+    public static final int DEFAULT_HISTORY_RETENTION_DAYS = 30;
 }
