@@ -19,16 +19,21 @@ import android.text.TextUtils
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +49,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -77,7 +83,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
@@ -99,7 +107,9 @@ import io.github.qinwuse.milinkbridge.data.BridgeContract
 import io.github.qinwuse.milinkbridge.icon.AppIconResolver
 import io.github.qinwuse.milinkbridge.icon.IconPackImporter
 import io.github.qinwuse.milinkbridge.icon.IconStore
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Button
@@ -113,6 +123,7 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.GlassDefaults
@@ -174,6 +185,7 @@ class MainActivity : ComponentActivity() {
     private var customPackCount by mutableIntStateOf(0)
     private var updateChecking by mutableStateOf(false)
     private var dialog by mutableStateOf<DialogState?>(null)
+    private var settingsSubPage by mutableStateOf<SettingsSubPage?>(null)
 
     private val autoFetchAttempted = HashSet<String>()
     private val reloadRequested = HashSet<String>()
@@ -774,9 +786,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun keepAliveLabel(mode: String): String = when (mode) {
-        RootKeepAlive.MODE_ROOT -> "Root 自动 ▾"
-        RootKeepAlive.MODE_MANUAL -> "手动设置 ▾"
-        else -> "关闭 ▾"
+        RootKeepAlive.MODE_ROOT -> "Root 自动"
+        RootKeepAlive.MODE_MANUAL -> "手动设置"
+        else -> "关闭"
     }
 
     private data class HistoryItem(
@@ -798,10 +810,13 @@ class MainActivity : ComponentActivity() {
 
     private enum class StatusLevel { OK, WARN, ERROR }
 
+    private enum class SettingsSubPage(val title: String, val subtitle: String) {
+        THEME("外观模式", "跟随系统、浅色或深色外观"),
+        REGION("App Store 地区", "选择拉取官方图标使用的 App Store 地区"),
+        KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式")
+    }
+
     private sealed interface DialogState {
-        data object Theme : DialogState
-        data object Region : DialogState
-        data object KeepAlive : DialogState
         data object ManualKeepAlive : DialogState
         data object Status : DialogState
         data object ClearCustomPack : DialogState
@@ -840,15 +855,22 @@ class MainActivity : ComponentActivity() {
         val bgBackdrop = rememberLayerBackdrop()
         val pageBackdrop = rememberLayerBackdrop()
         val listState = rememberLazyListState()
+        val subListState = rememberLazyListState()
         var topBarHeightPx by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val configuration = LocalConfiguration.current
         val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
+        val subPage = settingsSubPage
 
         LaunchedEffect(selectedTab) {
+            settingsSubPage = null
             listState.scrollToItem(0)
         }
+        LaunchedEffect(subPage) {
+            if (subPage != null) subListState.scrollToItem(0)
+        }
+        BackHandler(enabled = subPage != null) { settingsSubPage = null }
 
         // Transparent root Scaffold only hosts Miuix dialogs (GlassDialog needs a root Scaffold);
         // its insets padding is intentionally ignored so content can scroll under the glass top bar.
@@ -866,53 +888,89 @@ class MainActivity : ComponentActivity() {
             ) {
                 PageBackground(bgBackdrop)
                 val topPad = with(density) { topBarHeightPx.toDp() }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = if (isLandscape) 98.dp else 18.dp,
-                        end = 18.dp,
-                        top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
-                        bottom = if (isLandscape) navBottom + 24.dp else navBottom + 104.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item(key = "hero") { HeroCard(bgBackdrop) }
-                    when (selectedTab) {
-                        0 -> settingsTabContent(bgBackdrop)
-                        1 -> appsTabContent(bgBackdrop)
-                        else -> historyTabContent(bgBackdrop)
+                if (subPage == null) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = if (isLandscape) 98.dp else 18.dp,
+                            end = 18.dp,
+                            top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
+                            bottom = if (isLandscape) navBottom + 24.dp else navBottom + 104.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item(key = "hero") { HeroCard(bgBackdrop) }
+                        when (selectedTab) {
+                            0 -> settingsTabContent(bgBackdrop)
+                            1 -> appsTabContent(bgBackdrop)
+                            else -> historyTabContent(bgBackdrop)
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = subListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 18.dp,
+                            end = 18.dp,
+                            top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
+                            bottom = navBottom + 40.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item(key = "sub_options") { SettingsSubPageContent(subPage, bgBackdrop) }
+                        item(key = "sub_footer") { FooterNote() }
                     }
                 }
             }
-            GlassTopAppBar(
-                title = "通知互联",
-                subtitle = "MiLink Bridge · v${BuildConfig.VERSION_NAME}",
-                expandable = false,
-                progressiveBlur = true,
-                backdrop = pageBackdrop,
-                isContentScrolled = listState.canScrollBackward,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .onSizeChanged { topBarHeightPx = it.height }
-            )
-            FloatingDock(
-                backdrop = pageBackdrop,
-                selectedIndex = selectedTab,
-                showLabels = dockShowLabels,
-                vertical = isLandscape,
-                onSelect = { selectedTab = it },
-                modifier = if (isLandscape) {
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Start))
-                        .padding(start = 10.dp)
-                } else {
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = navBottom + 10.dp)
-                }
-            )
+            if (subPage == null) {
+                GlassTopAppBar(
+                    title = "通知互联",
+                    subtitle = "MiLink Bridge · v${BuildConfig.VERSION_NAME}",
+                    expandable = false,
+                    progressiveBlur = true,
+                    backdrop = pageBackdrop,
+                    isContentScrolled = listState.canScrollBackward,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .onSizeChanged { topBarHeightPx = it.height }
+                )
+                FloatingDock(
+                    backdrop = pageBackdrop,
+                    selectedIndex = selectedTab,
+                    showLabels = dockShowLabels,
+                    vertical = isLandscape,
+                    onSelect = { selectedTab = it },
+                    modifier = if (isLandscape) {
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Start))
+                            .padding(start = 10.dp)
+                    } else {
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = navBottom + 10.dp)
+                    }
+                )
+            } else {
+                GlassTopAppBar(
+                    title = subPage.title,
+                    subtitle = subPage.subtitle,
+                    expandable = false,
+                    progressiveBlur = true,
+                    backdrop = pageBackdrop,
+                    isContentScrolled = subListState.canScrollBackward,
+                    navigationIcon = {
+                        GlassIconButton(onClick = { settingsSubPage = null }) {
+                            ChevronLeftGlyph(color = MiuixTheme.colorScheme.onSurface)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .onSizeChanged { topBarHeightPx = it.height }
+                )
+            }
             AppDialogHost(pageBackdrop)
         }
         }
@@ -928,8 +986,8 @@ class MainActivity : ComponentActivity() {
         modifier: Modifier = Modifier
     ) {
         val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
-        val accent = if (isDark) Color(0xFF7EA9FF) else Color(0xFF3482FF)
         val onSurface = MiuixTheme.colorScheme.onSurface
+        val density = LocalDensity.current
         val shape = remember { GlassShape(32.dp) }
         val scope = rememberCoroutineScope()
         val indicatorStart = remember { Animatable(0f) }
@@ -942,12 +1000,30 @@ class MainActivity : ComponentActivity() {
         val dragStart = remember { mutableFloatStateOf(0f) }
         val dragEnd = remember { mutableFloatStateOf(0f) }
         val indicatorSpring = remember {
-            spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
+            // 快速跟手：临界阻尼、较高刚度，约 0.25s 内滑到位且不回弹。
+            spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f)
         }
+        // 参考系统电话 App 底栏：选中项是一颗柔和的中性浅灰胶囊（不抢眼的白色/深灰填充），
+        // 图标和文字用主色；按下立即切换，不额外叠加灰色触摸遮罩。
+        val indicatorFill = Brush.verticalGradient(
+            if (isDark) {
+                listOf(Color.White.copy(alpha = if (dragging) 0.20f else 0.14f), Color.White.copy(alpha = if (dragging) 0.14f else 0.09f))
+            } else {
+                listOf(Color.Black.copy(alpha = if (dragging) 0.085f else 0.055f), Color.Black.copy(alpha = if (dragging) 0.06f else 0.035f))
+            }
+        )
 
         fun axisStart(rect: Rect): Float = if (vertical) rect.top else rect.left
         fun axisEnd(rect: Rect): Float = if (vertical) rect.bottom else rect.right
         fun axisCenter(rect: Rect): Float = (axisStart(rect) + axisEnd(rect)) / 2f
+
+        val baseRect = itemBounds.firstOrNull { it != null }
+        val indicatorThickness = if (baseRect == null) {
+            44.dp
+        } else with(density) {
+            (if (vertical) baseRect.width else baseRect.height).toDp()
+        }
+        val indicatorShape = remember(indicatorThickness) { GlassShape(indicatorThickness / 2) }
 
         LaunchedEffect(selectedIndex, boundsTick, vertical) {
             val target = itemBounds.getOrNull(selectedIndex) ?: return@LaunchedEffect
@@ -974,28 +1050,6 @@ class MainActivity : ComponentActivity() {
             )
             .clip(shape)
             .padding(horizontal = 6.dp, vertical = 6.dp)
-            .drawBehind {
-                if (!indicatorReady) return@drawBehind
-                val start = if (dragging) dragStart.floatValue else indicatorStart.value
-                val end = if (dragging) dragEnd.floatValue else indicatorEnd.value
-                if (end > start) {
-                    if (vertical) {
-                        drawRoundRect(
-                            color = accent.copy(alpha = if (dragging) 0.24f else 0.16f),
-                            topLeft = Offset(0f, start),
-                            size = Size(size.width, end - start),
-                            cornerRadius = CornerRadius(size.width / 2f, size.width / 2f)
-                        )
-                    } else {
-                        drawRoundRect(
-                            color = accent.copy(alpha = if (dragging) 0.24f else 0.16f),
-                            topLeft = Offset(start, 0f),
-                            size = Size(end - start, size.height),
-                            cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
-                        )
-                    }
-                }
-            }
             .pointerInput(vertical) {
                 detectDragGestures(
                     onDragStart = {
@@ -1075,7 +1129,7 @@ class MainActivity : ComponentActivity() {
             val activeIndex = if (dragging) hoverIndex else selectedIndex
             DOCK_TABS.forEachIndexed { index, label ->
                 val selected = index == activeIndex
-                val tint = if (selected) accent else onSurface.copy(alpha = 0.62f)
+                val tint = if (selected) onSurface else onSurface.copy(alpha = 0.55f)
                 Column(
                     modifier = Modifier
                         .onGloballyPositioned { coords ->
@@ -1086,7 +1140,17 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         .clip(RoundedCornerShape(24.dp))
-                        .clickable { onSelect(index) }
+                        .pointerInput(index, selectedIndex) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                // 手指一按下就立即切换，不等抬起
+                                onSelect(index)
+                                // 等待手势结束；不消费事件，让外层仍可检测横向拖动
+                                do {
+                                    val event = awaitPointerEvent()
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
                         .padding(horizontal = 18.dp, vertical = if (showLabels) 7.dp else 9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -1108,23 +1172,38 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (vertical) {
-            Column(
-                modifier = containerModifier,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                dockItems()
+        Box(modifier = containerModifier) {
+            if (indicatorReady && baseRect != null) {
+                val rawStart = if (dragging) dragStart.floatValue else indicatorStart.value
+                val rawEnd = if (dragging) dragEnd.floatValue else indicatorEnd.value
+                val lengthDp = with(density) { (rawEnd - rawStart).coerceAtLeast(1f).toDp() }
+                val thicknessDp = with(density) {
+                    (if (vertical) baseRect.width else baseRect.height).toDp()
+                }
+                val xDp = with(density) { (if (vertical) 0f else rawStart).toDp() }
+                val yDp = with(density) { (if (vertical) rawStart else 0f).toDp() }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = xDp, y = yDp)
+                        .then(
+                            if (vertical) {
+                                Modifier.width(thicknessDp).height(lengthDp)
+                            } else {
+                                Modifier.width(lengthDp).height(thicknessDp)
+                            }
+                        )
+                        .clip(indicatorShape)
+                        .background(indicatorFill)
+                )
             }
-        } else {
-            Row(
-                modifier = containerModifier,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                dockItems()
+            if (vertical) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) { dockItems() }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) { dockItems() }
             }
         }
     }
-
     @Composable
     private fun DockGlyph(index: Int, color: Color, modifier: Modifier = Modifier) {
         Canvas(modifier = modifier) {
@@ -1412,21 +1491,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { dialog = DialogState.Region }
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "App Store 地区",
-                            style = MiuixTheme.textStyles.headline2,
-                            color = MiuixTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SelectorChip("${regionName(appStoreRegion)} ▾")
-                    }
+                    SettingsNavRow(
+                        title = "App Store 地区",
+                        summary = null,
+                        value = regionName(appStoreRegion),
+                        onClick = { settingsSubPage = SettingsSubPage.REGION }
+                    )
                 }
             }
         }
@@ -1513,29 +1583,12 @@ class MainActivity : ComponentActivity() {
         }
         item(key = "card_keepalive") {
             GlassCardBox(backdrop) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { dialog = DialogState.KeepAlive }
-                        .padding(horizontal = 18.dp, vertical = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "后台保活",
-                            style = MiuixTheme.textStyles.headline2,
-                            color = MiuixTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "可选 Root 自动或手动设置（无需 Root）。Root 方式会请求权限并把互联服务加入电池优化白名单、允许后台运行、降低进程回收优先级；手动方式会引导你在系统设置里逐项允许后台运行",
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    SelectorChip(keepAliveLabel(keepAliveMode))
-                }
+                SettingsNavRow(
+                    title = "后台保活",
+                    summary = "可选 Root 自动或手动设置（无需 Root）。Root 方式会请求权限并把互联服务加入电池优化白名单、允许后台运行、降低进程回收优先级；手动方式会引导你在系统设置里逐项允许后台运行",
+                    value = keepAliveLabel(keepAliveMode),
+                    onClick = { settingsSubPage = SettingsSubPage.KEEP_ALIVE }
+                )
             }
         }
         item(key = "card_dock_labels") {
@@ -1569,29 +1622,12 @@ class MainActivity : ComponentActivity() {
         item(key = "card_actions") {
             GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { dialog = DialogState.Theme }
-                            .padding(horizontal = 18.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "外观模式",
-                                style = MiuixTheme.textStyles.headline2,
-                                color = MiuixTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "跟随系统 / 浅色模式 / 深色模式，当前：${themeLabel(themeMode)}",
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        SelectorChip("${themeLabel(themeMode)} ▾")
-                    }
+                    SettingsNavRow(
+                        title = "外观模式",
+                        summary = "跟随系统 / 浅色模式 / 深色模式",
+                        value = themeLabel(themeMode),
+                        onClick = { settingsSubPage = SettingsSubPage.THEME }
+                    )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     Row(
                         modifier = Modifier
@@ -1892,6 +1928,213 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 设置项右侧「当前值 + 向右箭头」，点击进入二级选项页。 */
+    @Composable
+    private fun SettingsNavRow(
+        title: String,
+        summary: String?,
+        value: String?,
+        onClick: () -> Unit
+    ) {
+        val onSurface = MiuixTheme.colorScheme.onSurface
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MiuixTheme.textStyles.headline2,
+                    color = onSurface
+                )
+                if (!summary.isNullOrEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = summary,
+                        style = MiuixTheme.textStyles.body2,
+                        color = onSurface.copy(alpha = 0.62f)
+                    )
+                }
+            }
+            if (!value.isNullOrEmpty()) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = value,
+                    style = MiuixTheme.textStyles.body2,
+                    color = onSurface.copy(alpha = 0.62f),
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            ChevronRightGlyph(color = onSurface.copy(alpha = 0.36f))
+        }
+    }
+
+    private data class SubOption(
+        val title: String,
+        val summary: String?,
+        val selected: Boolean,
+        val onClick: () -> Unit
+    )
+
+    @Composable
+    private fun SettingsSubPageContent(subPage: SettingsSubPage, backdrop: LayerBackdrop) {
+        val onSurface = MiuixTheme.colorScheme.onSurface
+        val accent = chipAccent()
+        val options: List<SubOption> = when (subPage) {
+            SettingsSubPage.THEME -> {
+                val summaries = arrayOf("跟随系统设置自动切换浅色或深色", "始终使用浅色外观", "始终使用深色外观")
+                val current = THEME_VALUES.indexOf(themeMode).coerceAtLeast(0)
+                THEME_VALUES.indices.map { index ->
+                    SubOption(
+                        title = THEME_NAMES[index],
+                        summary = summaries[index],
+                        selected = index == current,
+                        onClick = {
+                            val chosen = THEME_VALUES[index]
+                            prefs().edit().putString(KEY_THEME, chosen).apply()
+                            themeMode = chosen
+                            toast("已切换：${THEME_NAMES[index]}")
+                        }
+                    )
+                }
+            }
+            SettingsSubPage.REGION -> {
+                val current = REGION_CODES.indexOf(IconStore.normalizeRegion(appStoreRegion)).coerceAtLeast(0)
+                REGION_CODES.indices.map { index ->
+                    SubOption(
+                        title = REGION_NAMES[index],
+                        summary = if (index == current) "当前用于拉取 App Store 图标" else null,
+                        selected = index == current,
+                        onClick = {
+                            appStoreRegion = IconStore.normalizeRegion(REGION_CODES[index])
+                            saveConfig()
+                            toast("已切换 App Store 地区：${REGION_NAMES[index]}")
+                        }
+                    )
+                }
+            }
+            SettingsSubPage.KEEP_ALIVE -> {
+                val currentIndex = when (keepAliveMode) {
+                    RootKeepAlive.MODE_ROOT -> 1
+                    RootKeepAlive.MODE_MANUAL -> 2
+                    else -> 0
+                }
+                val titles = arrayOf("关闭", "Root 自动保活", "手动设置（无需 Root）")
+                val summaries = arrayOf(
+                    "不使用额外的后台保活机制",
+                    "请求 Root 权限，把互联服务加入电池优化白名单、允许后台运行并降低进程回收优先级",
+                    "无需 Root，引导你在系统设置里逐项允许后台运行"
+                )
+                titles.indices.map { index ->
+                    SubOption(
+                        title = titles[index],
+                        summary = summaries[index],
+                        selected = index == currentIndex,
+                        onClick = {
+                            val mode = when (index) {
+                                1 -> RootKeepAlive.MODE_ROOT
+                                2 -> RootKeepAlive.MODE_MANUAL
+                                else -> RootKeepAlive.MODE_OFF
+                            }
+                            selectKeepAliveMode(mode)
+                        }
+                    )
+                }
+            }
+        }
+
+        GlassCardBox(backdrop) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                options.forEachIndexed { index, option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = option.onClick)
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = option.title,
+                                style = MiuixTheme.textStyles.headline2,
+                                color = onSurface
+                            )
+                            if (!option.summary.isNullOrEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = option.summary,
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = onSurface.copy(alpha = 0.62f)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        if (option.selected) {
+                            CheckGlyph(color = accent)
+                        } else {
+                            Spacer(Modifier.size(20.dp))
+                        }
+                    }
+                    if (index != options.lastIndex) {
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ChevronRightGlyph(color: Color) {
+        Canvas(modifier = Modifier.size(18.dp)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.34f, size.height * 0.22f)
+                lineTo(size.width * 0.66f, size.height * 0.5f)
+                lineTo(size.width * 0.34f, size.height * 0.78f)
+            }
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+    }
+
+    @Composable
+    private fun ChevronLeftGlyph(color: Color) {
+        Canvas(modifier = Modifier.size(20.dp)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.64f, size.height * 0.2f)
+                lineTo(size.width * 0.32f, size.height * 0.5f)
+                lineTo(size.width * 0.64f, size.height * 0.8f)
+            }
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+    }
+
+    @Composable
+    private fun CheckGlyph(color: Color) {
+        Canvas(modifier = Modifier.size(20.dp)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.16f, size.height * 0.52f)
+                lineTo(size.width * 0.42f, size.height * 0.76f)
+                lineTo(size.width * 0.84f, size.height * 0.26f)
+            }
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+    }
+
     @Composable
     private fun AppSwitchRow(
         icon: Bitmap,
@@ -2046,46 +2289,6 @@ class MainActivity : ComponentActivity() {
     private fun AppDialogHost(backdrop: LayerBackdrop) {
         val current = dialog ?: return
         when (current) {
-            DialogState.Theme -> ChoiceDialog(
-                backdrop = backdrop,
-                title = "外观模式",
-                options = THEME_NAMES.toList(),
-                selectedIndex = THEME_VALUES.indexOf(themeMode).coerceAtLeast(0)
-            ) { index ->
-                val chosen = THEME_VALUES[index]
-                prefs().edit().putString(KEY_THEME, chosen).apply()
-                themeMode = chosen
-                dialog = null
-                toast("已切换：${THEME_NAMES[index]}")
-            }
-            DialogState.Region -> ChoiceDialog(
-                backdrop = backdrop,
-                title = "选择 App Store 地区",
-                options = REGION_NAMES.toList(),
-                selectedIndex = REGION_CODES.indexOf(appStoreRegion).coerceAtLeast(0)
-            ) { index ->
-                appStoreRegion = IconStore.normalizeRegion(REGION_CODES[index])
-                saveConfig()
-                dialog = null
-            }
-            DialogState.KeepAlive -> ChoiceDialog(
-                backdrop = backdrop,
-                title = "后台保活方式",
-                options = listOf("关闭", "Root 自动保活", "手动设置（无需 Root）"),
-                selectedIndex = when (keepAliveMode) {
-                    RootKeepAlive.MODE_ROOT -> 1
-                    RootKeepAlive.MODE_MANUAL -> 2
-                    else -> 0
-                }
-            ) { index ->
-                val mode = when (index) {
-                    1 -> RootKeepAlive.MODE_ROOT
-                    2 -> RootKeepAlive.MODE_MANUAL
-                    else -> RootKeepAlive.MODE_OFF
-                }
-                dialog = null
-                selectKeepAliveMode(mode)
-            }
             DialogState.ManualKeepAlive -> GlassDialog(
                 title = "手动设置后台保活",
                 summary = "无需 Root，按下面步骤在系统设置里手动允许后台运行：\n\n"
@@ -2235,43 +2438,6 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-            }
-        }
-    }
-
-    @Composable
-    private fun ChoiceDialog(
-        backdrop: LayerBackdrop,
-        title: String,
-        options: List<String>,
-        selectedIndex: Int,
-        onSelect: (Int) -> Unit
-    ) {
-        GlassDialog(
-            title = title,
-            show = true,
-            backdrop = backdrop,
-            onDismissRequest = { dialog = null }
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 430.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                options.forEachIndexed { index, option ->
-                    TextButton(
-                        text = if (index == selectedIndex) "✓  $option" else "     $option",
-                        onClick = { onSelect(index) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                TextButton(
-                    text = "取消",
-                    onClick = { dialog = null },
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
     }
