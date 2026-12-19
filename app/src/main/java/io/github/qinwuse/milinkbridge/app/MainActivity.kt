@@ -1067,7 +1067,7 @@ class MainActivity : ComponentActivity() {
         REGION("App Store地区", "选择拉取官方图标使用的App Store地区"),
         KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式"),
         GUARD_NOTIFY_IPHONE("iPhone 连接状态改变通知", ""),
-        GUARD_NOTIFY_WATCH("Apple Watch 连接状态改变通知", ""),
+        GUARD_NOTIFY_WATCH("Apple Watch连接状态改变通知", ""),
         GUARD_INTERVAL("检测间隔", ""),
         BACKGROUND("APP背景", "更改APP的背景样式"),
         EXPERIMENTAL("实验性功能", "不保证生效")
@@ -1850,8 +1850,7 @@ class MainActivity : ComponentActivity() {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingSwitchRow(
                         title = "自动拉取图标",
-                        summary = "有新应用时自动补全图标\n已有图标不会重复下载",
-                        extra = "受 iOS 系统限制，第一次推送通知时无法显示图标，打开后将在第二次通知时显示应用图标",
+                        summary = "有新应用时自动补全图标，与本机重复的应用直接使用本机图标；受iOS系统限制，首次推送通知无法显示图标，下次通知即可正常显示",
                         checked = autoIconEnabled,
                         onCheckedChange = { checked ->
                             autoIconEnabled = checked
@@ -2037,7 +2036,7 @@ class MainActivity : ComponentActivity() {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingSwitchRow(
                         title = "连接状态常驻通知",
-                        summary = "在通知栏常驻显示iPhone与Apple Watch的连接状态，需要Root权限",
+                        summary = "在通知栏常驻显示iPhone与Apple Watch的连接状态",
                         checked = statusNotifEnabled,
                         onCheckedChange = { checked -> setStatusNotification(checked) }
                     )
@@ -2688,6 +2687,33 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                LinkGuard.sendTestNotification(context, "iPhone")
+                                toast("已发送iPhone测试通知，请留意通知栏")
+                            }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "测试iPhone通知",
+                                style = MiuixTheme.textStyles.headline2,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "验证iPhone连接状态改变通知能否正常送达",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SelectorChip("测试")
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
                         title = "检测间隔",
                         summary = null,
@@ -2704,22 +2730,22 @@ class MainActivity : ComponentActivity() {
             GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     SettingSwitchRow(
-                        title = "Apple Watch 连接守护",
-                        summary = "检测 Apple Watch 断连后按上方设置自动尝试恢复",
+                        title = "Apple Watch连接守护",
+                        summary = "检测Apple Watch断连后按上方设置自动尝试恢复",
                         checked = guardWatch,
                         onCheckedChange = { checked ->
                             guardWatch = checked
                             LinkGuard.setBoolean(context, LinkGuard.KEY_WATCH, checked)
                             LinkGuard.syncAsync(context)
                             toast(
-                                if (checked) "已开启 Apple Watch 连接守护"
-                                else "已关闭 Apple Watch 连接守护"
+                                if (checked) "已开启Apple Watch连接守护"
+                                else "已关闭Apple Watch连接守护"
                             )
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
-                        title = "Apple Watch 连接状态改变通知",
+                        title = "Apple Watch连接状态改变通知",
                         summary = null,
                         value = notifyModeLabel(guardNotifyModeWatch),
                         enabled = guardWatch,
@@ -2729,17 +2755,44 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                LinkGuard.sendTestNotification(context, "Apple Watch")
+                                toast("已发送Apple Watch测试通知，请留意通知栏")
+                            }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "测试Apple Watch通知",
+                                style = MiuixTheme.textStyles.headline2,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "验证Apple Watch连接状态改变通知能否正常送达",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SelectorChip("测试")
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingSwitchRow(
-                        title = "Apple Watch 通知同步全量解锁",
-                        summary = "突破系统白名单，把本机所有应用通知（含超级岛）同步到 Apple Watch",
-                        extra = "仅对 Apple Watch 生效\n开启后即使正在使用手机，通知也会推送到手表；需先在系统「小米互联」里开启 Apple Watch 通知同步",
+                        title = "Apple Watch通知同步全量解锁",
+                        summary = "突破系统白名单，把本机所有应用通知（含超级岛）同步到Apple Watch",
+                        extra = "仅对Apple Watch生效\n开启后即使正在使用手机，通知也会推送到手表；需先在系统「小米互联」里开启Apple Watch通知同步",
                         checked = watchNotifyUnlock,
                         onCheckedChange = { checked ->
                             watchNotifyUnlock = checked
                             saveConfig()
                             toast(
-                                if (checked) "已开启：Apple Watch 通知全量同步"
-                                else "已关闭：Apple Watch 通知全量同步"
+                                if (checked) "已开启：Apple Watch通知全量同步"
+                                else "已关闭：Apple Watch通知全量同步"
                             )
                         }
                     )
@@ -2867,7 +2920,7 @@ class MainActivity : ComponentActivity() {
                             guardNotifyModeWatch = mode
                             LinkGuard.setNotifyModeWatch(context, mode)
                             LinkGuard.syncAsync(context)
-                            toast("Apple Watch 连接状态改变通知：${labels[mode]}")
+                            toast("Apple Watch连接状态改变通知：${labels[mode]}")
                         }
                     )
                 }

@@ -144,7 +144,7 @@ public class StatusNotificationService extends Service {
         if (Build.VERSION.SDK_INT < 26 || notificationManager == null) return;
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, "连接状态", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("常驻显示 iPhone 与 Apple Watch 的连接状态");
+        channel.setDescription("常驻显示iPhone与Apple Watch的连接状态");
         channel.setShowBadge(false);
         channel.setSound(null, null);
         channel.enableVibration(false);
@@ -253,13 +253,13 @@ public class StatusNotificationService extends Service {
         String watchShort;
         if (!rootOk) {
             watchLine = "Apple Watch：状态未知";
-            watchShort = "Apple Watch 状态未知";
+            watchShort = "Apple Watch状态未知";
         } else if (watchConn) {
             watchLine = "Apple Watch：已连接";
-            watchShort = "Apple Watch 已连接";
+            watchShort = "Apple Watch已连接";
         } else {
             watchLine = "Apple Watch：未连接";
-            watchShort = "Apple Watch 未连接";
+            watchShort = "Apple Watch未连接";
         }
         String summary = iphoneShort + " · " + watchShort;
         return new StatusSnapshot(iphoneConn, iphoneLine, rootOk, watchLine, summary);

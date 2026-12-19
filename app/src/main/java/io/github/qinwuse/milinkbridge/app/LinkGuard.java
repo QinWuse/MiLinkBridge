@@ -196,6 +196,28 @@ public final class LinkGuard {
         return found;
     }
 
+    /**
+     * 通过连接守护的同一通道发送一条测试通知，用于验证连接状态改变通知能否正常送达。
+     * 优先走 root 广播唤醒 GuardNotifyReceiver，无 root 时直接由应用发出通知。
+     */
+    public static void sendTestNotification(Context context, String label) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        final String who = (label == null || label.trim().isEmpty()) ? "Apple Watch" : label.trim();
+        final String text = who + "连接状态改变通知测试";
+        IO.execute(() -> {
+            String safe = text.replace("\\", "").replace("\"", "").replace("`", "");
+            String cmd = "am broadcast --include-stopped-packages"
+                    + " -a io.github.qinwuse.milinkbridge.action.GUARD_NOTIFY"
+                    + " -n io.github.qinwuse.milinkbridge/.app.GuardNotifyReceiver"
+                    + " --es text \"" + safe + "\" 2>&1";
+            String out = runSu(cmd);
+            if (out == null || "NO_SU".equals(out.trim()) || out.contains("Error:")) {
+                GuardNotifyReceiver.post(app, text);
+            }
+        });
+    }
+
     private static File writeScript(Context app) throws IOException {
         File file = new File(app.getFilesDir(), SCRIPT_FILE);
         try (FileOutputStream fos = new FileOutputStream(file)) {
@@ -237,6 +259,7 @@ public final class LinkGuard {
                 "IFAILNOTIFY=0",
                 "WFAILNOTIFY=0",
                 "log() { echo \"$(date '+%m-%d %H:%M:%S') $1\" >> \"$LOG\"; }",
+                "notify() { am broadcast --include-stopped-packages -a io.github.qinwuse.milinkbridge.action.GUARD_NOTIFY -n io.github.qinwuse.milinkbridge/.app.GuardNotifyReceiver --es text \"$1\" >/dev/null 2>&1; }",
                 "log \"守护启动 interval=${INTERVAL}s iphone=$IPHONE watch=$WATCH\"",
                 "recover() {",
                 "  T=\"$1\"",
@@ -260,9 +283,9 @@ public final class LinkGuard {
                 "    sleep 4",
                 "    svc bluetooth enable >/dev/null 2>&1",
                 "  fi",
-                "  log \"$T 第 $ROUND 轮结束，$((WAIT/60)) 分钟后允许再试\"",
+                "  log \"$T第 $ROUND 轮结束，$((WAIT/60)) 分钟后允许再试\"",
                 "  if [ \"$NOTIFYFLAG\" = \"1\" ]; then",
-                "    cmd notification post -S bigtext -t MiLinkBridge \"$T 连接守护已尝试恢复（第 $ROUND 轮）\" >/dev/null 2>&1",
+                "    notify \"$T连接守护已尝试恢复（第 $ROUND 轮）\"",
                 "  fi",
                 "  echo \"$WAIT\"",
                 "}",
@@ -290,8 +313,8 @@ public final class LinkGuard {
                 "      IMISS=$((IMISS+1))",
                 "      log \"未检测到 iPhone 连接（连续 $IMISS 次）\"",
                 "      if [ \"$IFAILNOTIFY\" = \"1\" ]; then",
-                "        log \"iPhone 自动恢复失败，仍处于断开状态\"",
-                "        cmd notification post -S bigtext -t MiLinkBridge \"iPhone 连接断开，自动恢复未成功\" >/dev/null 2>&1",
+                "        log \"iPhone自动恢复失败，仍处于断开状态\"",
+                "        notify \"iPhone连接断开，自动恢复未成功\"",
                 "        IFAILNOTIFY=0",
                 "      fi",
                 "      if [ \"$IMISS\" -ge \"$THRESHOLD\" ]; then",
@@ -308,19 +331,19 @@ public final class LinkGuard {
                 "    WCONN=$(grep 'L2CAP_LE' \"$BTFILE\" 2>/dev/null | grep 'STATE_CONNECTED' | grep -vc '00:00:00:00:00:00')",
                 "    [ -z \"$WCONN\" ] && WCONN=0",
                 "    if [ \"$WCONN\" -gt 0 ]; then",
-                "      if [ \"$WMISS\" -gt 0 ] || [ \"$WROUND\" -gt 0 ]; then log \"Apple Watch 链路已恢复\"; fi",
+                "      if [ \"$WMISS\" -gt 0 ] || [ \"$WROUND\" -gt 0 ]; then log \"Apple Watch链路已恢复\"; fi",
                 "      WMISS=0; WROUND=0; WFAILNOTIFY=0",
                 "    else",
                 "      WMISS=$((WMISS+1))",
-                "      log \"未检测到 Apple Watch 连接（连续 $WMISS 次）\"",
+                "      log \"未检测到Apple Watch连接（连续 $WMISS 次）\"",
                 "      if [ \"$WFAILNOTIFY\" = \"1\" ]; then",
-                "        log \"Apple Watch 自动恢复失败，仍处于断开状态\"",
-                "        cmd notification post -S bigtext -t MiLinkBridge \"Apple Watch 连接断开，自动恢复未成功\" >/dev/null 2>&1",
+                "        log \"Apple Watch自动恢复失败，仍处于断开状态\"",
+                "        notify \"Apple Watch连接断开，自动恢复未成功\"",
                 "        WFAILNOTIFY=0",
                 "      fi",
                 "      if [ \"$WMISS\" -ge \"$THRESHOLD\" ]; then",
                 "        WMISS=0; WROUND=$((WROUND+1))",
-                "        log \"开始恢复 Apple Watch 第 $WROUND 轮\"",
+                "        log \"开始恢复Apple Watch第 $WROUND 轮\"",
                 "        if [ $((NOTIFYMODE_W % 2)) -ne 0 ]; then WFAILNOTIFY=1; fi",
                 "        WAIT=$(recover \"Apple Watch\" \"$WROUND\" \"$((NOTIFYMODE_W / 2))\")",
                 "        WNEXT=$((NOW+WAIT))",

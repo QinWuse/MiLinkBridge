@@ -56,6 +56,15 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".app.GuardNotifyReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.qinwuse.milinkbridge.action.GUARD_NOTIFY" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>
