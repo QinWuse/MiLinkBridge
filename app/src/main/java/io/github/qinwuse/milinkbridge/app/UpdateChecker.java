@@ -84,27 +84,39 @@ final class UpdateChecker {
 
     private static ReleaseInfo fetchLatest(String currentVersion, int source) throws Exception {
         String[] apis;
+        String[] prefixes;
+        boolean mirror = source == SOURCE_LSP;
         if (source == SOURCE_LSP) {
-            apis = new String[]{MIRROR_API};
+            apis = new String[]{
+                    MIRROR_API,
+                    CN_PROXY_MAIN + MIRROR_API,
+                    CN_PROXY_BACKUP + MIRROR_API
+            };
+            prefixes = new String[]{null, CN_PROXY_MAIN, CN_PROXY_BACKUP};
         } else if (source == SOURCE_CN) {
             apis = new String[]{
                     CN_PROXY_MAIN + LATEST_API,
                     CN_PROXY_BACKUP + LATEST_API
             };
+            prefixes = new String[]{CN_PROXY_MAIN, CN_PROXY_BACKUP};
         } else {
-            apis = new String[]{LATEST_API};
+            // GitHub 主站在国内可能无法直连，失败后自动走国内镜像兜底
+            apis = new String[]{
+                    LATEST_API,
+                    CN_PROXY_MAIN + LATEST_API,
+                    CN_PROXY_BACKUP + LATEST_API
+            };
+            prefixes = new String[]{null, CN_PROXY_MAIN, CN_PROXY_BACKUP};
         }
 
         Exception lastError = null;
-        for (String api : apis) {
+        for (int i = 0; i < apis.length; i++) {
             try {
-                String proxyPrefix = source == SOURCE_CN
-                        ? api.substring(0, api.length() - LATEST_API.length())
-                        : null;
-                return parseRelease(fetchJson(api, currentVersion), currentVersion, source, proxyPrefix);
+                return parseRelease(fetchJson(apis[i], currentVersion), currentVersion,
+                        mirror, prefixes[i]);
             } catch (Exception error) {
                 lastError = error;
-                Log.w(TAG, "update check endpoint failed: " + api + " " + error);
+                Log.w(TAG, "update check endpoint failed: " + apis[i] + " " + error);
             }
         }
         throw lastError != null ? lastError : new IllegalStateException("没有可用的更新源");
@@ -136,14 +148,14 @@ final class UpdateChecker {
     }
 
     private static ReleaseInfo parseRelease(String json, String currentVersion,
-                                            int source, String proxyPrefix) throws Exception {
+                                            boolean mirror, String proxyPrefix) throws Exception {
         JSONObject root = new JSONObject(json);
         String rawTag = root.optString("tag_name", "").trim();
         if (rawTag.isEmpty()) rawTag = root.optString("name", "").trim();
-        String displayTag = displayTag(rawTag, source == SOURCE_LSP);
+        String displayTag = displayTag(rawTag, mirror);
         String title = root.optString("name", displayTag);
         String body = root.optString("body", "");
-        String fallbackPage = source == SOURCE_LSP ? MIRROR_RELEASES_PAGE : RELEASES_PAGE;
+        String fallbackPage = mirror ? MIRROR_RELEASES_PAGE : RELEASES_PAGE;
         String htmlUrl = root.optString("html_url", fallbackPage);
         String apkUrl = "";
         JSONArray assets = root.optJSONArray("assets");
@@ -158,7 +170,7 @@ final class UpdateChecker {
                 }
             }
         }
-        if (source == SOURCE_CN && proxyPrefix != null) {
+        if (proxyPrefix != null) {
             htmlUrl = proxyUrl(proxyPrefix, htmlUrl);
             if (!apkUrl.isEmpty()) apkUrl = proxyUrl(proxyPrefix, apkUrl);
         }

@@ -44,6 +44,8 @@ public class StatusNotificationService extends Service {
     });
     private volatile boolean running = false;
     private NotificationManager notificationManager;
+    private String cachedWatchModel;
+    private int pollCount;
 
     public static boolean isEnabled(Context context) {
         SharedPreferences p = context.getApplicationContext()
@@ -165,7 +167,7 @@ public class StatusNotificationService extends Service {
                 .setContentTitle("MiLink Bridge")
                 .setContentText(s.summary)
                 .setStyle(new Notification.BigTextStyle()
-                        .bigText(s.iphoneLine + "\n" + s.watchLine))
+                        .bigText(s.summary))
                 .setSubText("连接状态")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -251,17 +253,79 @@ public class StatusNotificationService extends Service {
 
         String watchLine;
         String watchShort;
+        String watchModel = resolveWatchModel(rootOk);
+        String watchLabel = compactWatchLabel(watchModel);
         if (!rootOk) {
-            watchLine = "Apple Watch：状态未知";
-            watchShort = "Apple Watch状态未知";
+            watchLine = watchLabel + "：状态未知";
+            watchShort = fitWatchStatus(watchLabel, "状态未知");
         } else if (watchConn) {
-            watchLine = "Apple Watch：已连接";
-            watchShort = "Apple Watch已连接";
+            watchLine = watchLabel + "：已连接";
+            watchShort = fitWatchStatus(watchLabel, "已连接");
         } else {
-            watchLine = "Apple Watch：未连接";
-            watchShort = "Apple Watch未连接";
+            watchLine = watchLabel + "：未连接";
+            watchShort = fitWatchStatus(watchLabel, "未连接");
         }
-        String summary = iphoneShort + " · " + watchShort;
+        // 手机和手表分成两行显示，手表使用完整型号名，避免与手机用点拼接后自动折行
+        String summary = iphoneShort + "\n" + watchShort;
         return new StatusSnapshot(iphoneConn, iphoneLine, rootOk, watchLine, summary);
+    }
+
+    /**
+     * 通知卡片一行能容纳的宽度有限，把型号里的 (GPS+Cellular) / (GPS) 转成更紧凑的中文写法，
+     * 这样完整型号和连接状态可以在同一行内显示，不会被系统省略号截断。
+     */
+    private static String compactWatchLabel(String model) {
+        if (model == null || model.trim().isEmpty()) return "Apple Watch";
+        String label = model.trim()
+                .replace("（", "(").replace("）", ")")
+                .replaceAll("\\s*\\(GPS\\s*\\+\\s*Cellular\\)", " 蜂窝版")
+                .replaceAll("\\s*\\(GPS\\s*\\+\\s*LTE\\)", " 蜂窝版")
+                .replaceAll("\\s*\\(Cellular\\)", " 蜂窝版")
+                .replaceAll("\\s*\\(GPS\\)", " GPS版");
+        return label.trim();
+    }
+
+    /**
+     * 型号 + 状态过长时（例如 Apple Watch Series 10 46mm 蜂窝版已连接），省略 Apple Watch
+     * 品牌前缀但保留 Series/SE/Ultra、尺寸与蜂窝版等完整型号信息，保证整行不被截断。
+     */
+    private static String fitWatchStatus(String label, String status) {
+        String full = label + status;
+        if (visualUnits(full) <= 18.5f) return full;
+        // 保留 Apple Watch 品牌，Series 10 这类较长型号用官方常用缩写 S10
+        String compactSeries = label.replace("Apple Watch Series ", "Apple Watch S");
+        if (!compactSeries.equals(label) && visualUnits(compactSeries + status) <= 18.5f) {
+            return compactSeries + status;
+        }
+        String prefix = "Apple Watch ";
+        if (label.startsWith(prefix)) {
+            String shortened = label.substring(prefix.length()).trim() + status;
+            if (visualUnits(shortened) <= 18.5f) return shortened;
+        }
+        return full;
+    }
+
+    private static float visualUnits(String text) {
+        float units = 0f;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c > 0x2E80) units += 1f;
+            else if (c == ' ') units += 0.33f;
+            else units += 0.58f;
+        }
+        return units;
+    }
+
+    private String resolveWatchModel(boolean rootOk) {
+        if (!rootOk) return cachedWatchModel;
+        pollCount++;
+        // 型号基本固定，不必每 15 秒都调用 root 读取；首次读取后每 5 分钟刷新一次
+        if (cachedWatchModel == null || pollCount % 20 == 0) {
+            String model = LinkGuard.queryWatchModel();
+            if (model != null && !model.trim().isEmpty()) {
+                cachedWatchModel = model.trim();
+            }
+        }
+        return cachedWatchModel;
     }
 }

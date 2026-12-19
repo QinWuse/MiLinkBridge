@@ -67,6 +67,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -115,6 +116,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.github.qinwuse.milinkbridge.BuildConfig
 import io.github.qinwuse.milinkbridge.R
@@ -243,6 +245,8 @@ class MainActivity : ComponentActivity() {
     private var importingPack by mutableStateOf(false)
     private var customPackCount by mutableIntStateOf(0)
     private var updateChecking by mutableStateOf(false)
+    private var updateDownloading by mutableStateOf(false)
+    private var updateProgress by mutableFloatStateOf(0f)
     private var updateSource by mutableIntStateOf(0)
     private var dialog by mutableStateOf<DialogState?>(null)
     private var settingsSubPage by mutableStateOf<SettingsSubPage?>(null)
@@ -322,6 +326,10 @@ class MainActivity : ComponentActivity() {
         if (guardEnabled || guardWatch) LinkGuard.syncAsync(this)
         if (statusNotifEnabled) StatusNotificationService.start(this)
         loadData()
+        // 每次启动应用时在后台静默检查更新；有新版本时再弹出提示
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed) checkForUpdate(manual = false)
+        }, 1200L)
         Log.i(TAG, "compose ui loaded theme=$themeMode prefsLightResource="
                 + resources.getColor(R.color.bg_page, null))
     }
@@ -952,7 +960,7 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------------ update check
 
-    private fun checkForUpdate() {
+    private fun checkForUpdate(manual: Boolean = true) {
         if (updateChecking) return
         updateChecking = true
         UpdateChecker.checkAsync(BuildConfig.VERSION_NAME, updateSource) { info, error ->
@@ -961,23 +969,110 @@ class MainActivity : ComponentActivity() {
                 if (isFinishing || isDestroyed) return@post
                 if (error != null || info == null) {
                     Log.w(TAG, "update check failed: $error")
-                    toast("检查更新失败：${error ?: "未知错误"}", long = true)
+                    if (manual) toast("检查更新失败：${error ?: "未知错误"}", long = true)
                     return@post
                 }
                 Log.i(TAG, "update check ok: latest=${info.tagName} current=${BuildConfig.VERSION_NAME} newer=${info.newer}")
                 if (!info.newer) {
-                    toast(
-                        "当前v${versionLabel()} · 最新${info.tagName}",
-                        long = true
-                    )
+                    if (manual) {
+                        toast(
+                            "当前v${versionLabel()} · 最新${info.tagName}",
+                            long = true
+                        )
+                    }
                     return@post
                 }
                 var notes = info.body?.trim().orEmpty()
                 if (notes.length > 1400) notes = notes.take(1400) + "…"
-                val downloadUrl = if (!info.apkUrl.isNullOrEmpty()) info.apkUrl else info.htmlUrl
-                val message = "当前版本：v${versionLabel()}\n最新版本：${info.tagName}\n\n$notes"
-                dialog = DialogState.Update("发现新版本 ${info.tagName}", message, downloadUrl, info.htmlUrl)
+                val message = "当前版本：v${versionLabel()}\n最新版本：${info.tagName}" +
+                        if (notes.isNotEmpty()) "\n\n$notes" else ""
+                dialog = DialogState.Update(
+                    "发现新版本 ${info.tagName}",
+                    message,
+                    info.apkUrl.orEmpty(),
+                    info.htmlUrl
+                )
             }
+        }
+    }
+
+    private fun startUpdateDownload(info: DialogState.Update) {
+        val url = info.apkUrl
+        if (url.isBlank()) {
+            dialog = null
+            openExternalUrl(info.htmlUrl)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            toast("请先允许安装未知应用，然后返回重试", long = true)
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (error: Throwable) {
+                toast("无法打开安装权限设置：${error.message ?: error}")
+            }
+            return
+        }
+        if (updateDownloading) return
+        val dir = File(cacheDir, "updates")
+        if (dir.exists()) dir.listFiles()?.forEach { it.delete() } else dir.mkdirs()
+        val destination = File(dir, "MiLinkBridge-update.apk")
+        updateDownloading = true
+        updateProgress = 0f
+        UpdateDownloader.downloadAsync(url, destination, { downloaded, total ->
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                updateProgress = if (total > 0L) {
+                    (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                } else if (downloaded > 0L) {
+                    // 没有 Content-Length 时缓慢推进，避免进度条一直停在 0
+                    (updateProgress + 0.02f).coerceAtMost(0.95f)
+                } else {
+                    updateProgress
+                }
+            }
+        }) { file, error ->
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                updateDownloading = false
+                if (error != null || file == null) {
+                    Log.w(TAG, "update download failed: $error")
+                    toast("下载更新失败：${error ?: "未知错误"}", long = true)
+                    return@post
+                }
+                updateProgress = 1f
+                dialog = null
+                toast("下载完成，正在打开安装界面")
+                installApkFile(file)
+            }
+        }
+    }
+
+    private fun installApkFile(file: File) {
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                toast("请先允许安装未知应用，然后重试", long = true)
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+                return
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (error: Throwable) {
+            Log.w(TAG, "install apk failed: $error")
+            toast("无法打开安装界面：${error.message ?: error}", long = true)
         }
     }
 
@@ -1094,7 +1189,7 @@ class MainActivity : ComponentActivity() {
         data class Update(
             val title: String,
             val message: String,
-            val downloadUrl: String,
+            val apkUrl: String,
             val htmlUrl: String
         ) : DialogState
     }
@@ -1270,7 +1365,10 @@ class MainActivity : ComponentActivity() {
         val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
         val onSurface = MiuixTheme.colorScheme.onSurface
         val density = LocalDensity.current
-        val shape = remember { GlassShape(32.dp) }
+        val shape = remember {
+            // 胶囊形 + 普通圆角：与 clip/描边几何完全一致，避免连续圆角在四角产生折线感
+            GlassShape(CornerSize(50), CornerSize(50), CornerSize(50), CornerSize(50), smoothing = 0f)
+        }
         val scope = rememberCoroutineScope()
         val indicatorStart = remember { Animatable(0f) }
         val indicatorEnd = remember { Animatable(0f) }
@@ -1308,7 +1406,9 @@ class MainActivity : ComponentActivity() {
         } else with(density) {
             (if (vertical) baseRect.width else baseRect.height).toDp()
         }
-        val indicatorShape = remember(indicatorThickness) { GlassShape(indicatorThickness / 2) }
+        val indicatorShape = remember(indicatorThickness) {
+            GlassShape(indicatorThickness / 2, smoothing = 0f)
+        }
 
         LaunchedEffect(selectedIndex, boundsTick, vertical) {
             val target = itemBounds.getOrNull(selectedIndex) ?: return@LaunchedEffect
@@ -1331,7 +1431,7 @@ class MainActivity : ComponentActivity() {
                 style = GlassDefaults.style(isDark),
                 material = GlassMaterials.puredThinGlass(isDark),
                 stroke = GlassEdgeStrokes.forTheme(isDark),
-                shading = true
+                shading = false
             )
             .clip(shape)
             .padding(horizontal = 6.dp, vertical = 6.dp)
@@ -1686,7 +1786,7 @@ class MainActivity : ComponentActivity() {
         val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
         val onSurface = MiuixTheme.colorScheme.onSurface
         val secondary = onSurface.copy(alpha = 0.68f)
-        val shape = GlassShape(28.dp)
+        val shape = GlassShape(28.dp, smoothing = 0f)
         val stats = remember(history) { computeHeroStats(history) }
         Box(
             modifier = Modifier
@@ -1697,7 +1797,7 @@ class MainActivity : ComponentActivity() {
                     style = GlassDefaults.style(isDark),
                     material = GlassMaterials.puredThinGlass(isDark),
                     stroke = GlassEdgeStrokes.forTheme(isDark),
-                    shading = true
+                    shading = false
                 )
                 .clip(shape)
                 .clickable { dialog = DialogState.Status }
@@ -1965,7 +2065,7 @@ class MainActivity : ComponentActivity() {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
                         title = "通知标题中的设备名称",
-                        summary = "自定义通知标题竖线后显示的设备名称，例如改成iPhone；留空则使用真实设备名",
+                        summary = "自定义通知标题竖线后显示的设备名称；留空则使用真实设备名",
                         value = if (fromName.isEmpty()) "跟随设备名称" else fromName,
                         onClick = {
                             fromNameDraft = fromName
@@ -2021,7 +2121,7 @@ class MainActivity : ComponentActivity() {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingSwitchRow(
                         title = "显示导航栏文字",
-                        summary = "在Dock栏图标下方显示文字，关闭后只显示图标",
+                        summary = "在导航栏图标下方显示文字，关闭后只显示图标",
                         checked = dockShowLabels,
                         onCheckedChange = { checked ->
                             dockShowLabels = checked
@@ -2129,7 +2229,7 @@ class MainActivity : ComponentActivity() {
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                         SettingsNavRow(
                             title = "酷安主页",
-                            summary = "作者：倾城渐无色",
+                            summary = "模块作者：倾城渐无色",
                             value = null,
                             onClick = { openExternalUrl(COOLAPK_PROFILE_URL) }
                         )
@@ -2441,7 +2541,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun GlassCardBox(backdrop: LayerBackdrop, content: @Composable ColumnScope.() -> Unit) {
         val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
-        val shape = remember { GlassShape(24.dp) }
+        val shape = remember { GlassShape(24.dp, smoothing = 0f) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2451,7 +2551,7 @@ class MainActivity : ComponentActivity() {
                     style = GlassDefaults.style(isDark),
                     material = GlassMaterials.puredThinGlass(isDark),
                     stroke = GlassEdgeStrokes.forTheme(isDark),
-                    shading = true
+                    shading = false
                 )
                 .clip(shape),
             content = content
@@ -3719,46 +3819,66 @@ class MainActivity : ComponentActivity() {
                 title = current.title,
                 show = true,
                 backdrop = backdrop,
-                onDismissRequest = { dialog = null }
+                onDismissRequest = { if (!updateDownloading) dialog = null }
             ) {
+                val accent = chipAccent()
+                val onSurface = MiuixTheme.colorScheme.onSurface
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 360.dp)
+                            .heightIn(max = 300.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
                         Text(
                             text = current.message,
                             style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurface
+                            color = onSurface.copy(alpha = 0.72f)
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
+                    if (updateDownloading) {
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(onSurface.copy(alpha = 0.12f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(updateProgress.coerceIn(0.02f, 1f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(accent)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "正在下载安装包… ${(updateProgress * 100).toInt().coerceIn(0, 100)}%",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = onSurface.copy(alpha = 0.55f)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
                     Button(
-                        onClick = {
-                            dialog = null
-                            openExternalUrl(current.downloadUrl)
-                        },
+                        onClick = { startUpdateDownload(current) },
+                        enabled = !updateDownloading,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColorsPrimary()
                     ) {
-                        Text("前往下载")
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Button(
-                        onClick = {
-                            dialog = null
-                            openExternalUrl(current.htmlUrl)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Release页面")
+                        Text(
+                            when {
+                                updateDownloading -> "正在下载…"
+                                current.apkUrl.isEmpty() -> "前往下载页面"
+                                else -> "下载并安装"
+                            }
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     TextButton(
                         text = "稍后",
-                        onClick = { dialog = null },
+                        onClick = { if (!updateDownloading) dialog = null },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
