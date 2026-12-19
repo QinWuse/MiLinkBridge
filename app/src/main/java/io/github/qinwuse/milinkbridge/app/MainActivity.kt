@@ -183,7 +183,7 @@ class MainActivity : ComponentActivity() {
             if (isFinishing || isDestroyed) return
             watchIo.execute {
                 val state = LinkGuard.queryConnectionState()
-                val name = LinkGuard.queryWatchName()
+                val name = LinkGuard.queryWatchModel() ?: LinkGuard.queryWatchName()
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
                     watchConnected = state != null && state.size > 1 && state[1]
@@ -964,13 +964,16 @@ class MainActivity : ComponentActivity() {
                 }
                 Log.i(TAG, "update check ok: latest=${info.tagName} current=${BuildConfig.VERSION_NAME} newer=${info.newer}")
                 if (!info.newer) {
-                    toast("已是最新版本v${versionLabel()}")
+                    toast(
+                        "当前版本：v${versionLabel()}\nGitHub最新版本：${info.tagName}\n已是最新版本",
+                        long = true
+                    )
                     return@post
                 }
                 var notes = info.body?.trim().orEmpty()
                 if (notes.length > 1400) notes = notes.take(1400) + "…"
                 val downloadUrl = if (!info.apkUrl.isNullOrEmpty()) info.apkUrl else info.htmlUrl
-                val message = "当前版本：v${versionLabel()}\n最新版本：${info.tagName}\n\n$notes"
+                val message = "当前版本：v${versionLabel()}\nGitHub最新版本：${info.tagName}\n\n$notes"
                 dialog = DialogState.Update("发现新版本 ${info.tagName}", message, downloadUrl, info.htmlUrl)
             }
         }
@@ -1036,6 +1039,9 @@ class MainActivity : ComponentActivity() {
         RootKeepAlive.MODE_MANUAL -> "手动设置"
         else -> "关闭"
     }
+
+    private fun guardIntervalLabel(minutes: Int): String =
+        if (minutes == 0) "实时监测" else "${minutes}分钟"
 
     private fun bgModeLabel(mode: String): String = when (mode) {
         BG_SOLID -> "纯白 / 纯黑"
@@ -1736,7 +1742,6 @@ class MainActivity : ComponentActivity() {
                                     style = MiuixTheme.textStyles.footnote1,
                                     color = secondary.copy(alpha = 0.82f),
                                     maxLines = 1,
-                                    modifier = Modifier.padding(start = 16.dp),
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1746,8 +1751,7 @@ class MainActivity : ComponentActivity() {
                                     text = heroLine4,
                                     style = MiuixTheme.textStyles.footnote1,
                                     color = if (iphoneLevel == StatusLevel.ERROR) Color(0xFFFF453A) else secondary.copy(alpha = 0.82f),
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(start = 16.dp),
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1757,8 +1761,7 @@ class MainActivity : ComponentActivity() {
                                     text = heroLine5,
                                     style = MiuixTheme.textStyles.footnote1,
                                     color = secondary.copy(alpha = 0.82f),
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(start = 16.dp),
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1862,7 +1865,7 @@ class MainActivity : ComponentActivity() {
                             if (checked) autoFetchIconsIfNeeded()
                         }
                     )
-                    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
+                    Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 0.dp, bottom = 2.dp)) {
                         GlassActionButton(
                             text = if (pullingIcons) "正在拉取… $pullProgress/$pullTotal" else "手动拉取图标",
                             backdrop = backdrop,
@@ -1872,7 +1875,6 @@ class MainActivity : ComponentActivity() {
                             onClick = { startPullIcons() }
                         )
                     }
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
                         title = "App Store地区",
                         summary = null,
@@ -1896,16 +1898,6 @@ class MainActivity : ComponentActivity() {
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = if (customPackCount > 0) {
-                            "已导入 ${customPackCount}个自定义图标（优先于已安装应用图标与在线图标）"
-                        } else {
-                            "尚未导入自定义图标包"
-                        },
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
                     Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1927,6 +1919,16 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (customPackCount > 0) {
+                            "已导入 ${customPackCount}个自定义图标（优先于已安装应用图标与在线图标）"
+                        } else {
+                            "尚未导入自定义图标包"
+                        },
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                    )
                 }
             }
         }
@@ -2088,7 +2090,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "当前版本v${versionLabel()}，\n从GitHub获取最新版本",
+                                text = "当前版本v${versionLabel()}\n从GitHub获取最新版本",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                             )
@@ -2717,7 +2719,7 @@ class MainActivity : ComponentActivity() {
                     SettingsNavRow(
                         title = "检测间隔",
                         summary = null,
-                        value = "${guardInterval}分钟",
+                        value = guardIntervalLabel(guardInterval),
                         enabled = guardEnabled || guardWatch,
                         onClick = {
                             settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
@@ -2926,17 +2928,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
             SettingsSubPage.GUARD_INTERVAL -> {
-                val labels = arrayOf("1 分钟", "2 分钟", "5 分钟")
-                listOf(1, 2, 5).mapIndexed { index, minutes ->
+                listOf(0, 1, 2, 5).map { minutes ->
                     SubOption(
-                        title = labels[index],
-                        summary = null,
+                        title = if (minutes == 0) "实时监测" else "${minutes} 分钟",
+                        summary = if (minutes == 0) "每10秒检测一次，需要后台持续运行，会明显增加耗电" else null,
                         selected = guardInterval == minutes,
                         onClick = {
                             guardInterval = minutes
                             LinkGuard.setInterval(context, minutes)
                             LinkGuard.syncAsync(context)
-                            toast("检测间隔：${labels[index]}")
+                            toast(
+                                if (minutes == 0) "检测间隔：实时监测（会明显增加耗电）"
+                                else "检测间隔：${minutes}分钟"
+                            )
                         }
                     )
                 }

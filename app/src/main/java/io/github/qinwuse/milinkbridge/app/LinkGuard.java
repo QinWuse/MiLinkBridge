@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 连接守护（实验性）：把「iPhone 蓝牙自动重连」类内核模块的能力搬进本应用。
@@ -102,7 +104,7 @@ public final class LinkGuard {
 
     public static int intervalMinutes(Context c) {
         int v = prefs(c).getInt(KEY_INTERVAL, 1);
-        return (v == 1 || v == 2 || v == 5) ? v : 1;
+        return (v == 0 || v == 1 || v == 2 || v == 5) ? v : 1;
     }
 
     public static void setBoolean(Context c, String key, boolean value) {
@@ -173,11 +175,31 @@ public final class LinkGuard {
     }
 
     /**
+     * 读取小米互联保存的 Apple Watch 类型（如 Series / SE / Ultra）。
+     * 该信息不包含 GPS/蜂窝版本，也未提供具体代数编号，无法读取时返回 null。
+     */
+    public static String queryWatchModel() {
+        String xml = runSu("nsenter -t 1 -m -- cat /data/data/com.milink.service/shared_prefs/apple_watch_storage.xml 2>/dev/null || cat /data/data/com.milink.service/shared_prefs/apple_watch_storage.xml 2>/dev/null");
+        if (xml == null || xml.trim().isEmpty() || "NO_SU".equals(xml.trim())) return null;
+        String decoded = xml.replace("&quot;", "\"");
+        Matcher matcher = Pattern.compile("\"awModel\"\\s*:\\s*\"([^\"]*)\"").matcher(decoded);
+        if (!matcher.find()) return null;
+        String model = matcher.group(1).trim();
+        if (model.isEmpty()) return null;
+        String lower = model.toLowerCase();
+        if (lower.equals("series")) return "Apple Watch Series";
+        if (lower.equals("se")) return "Apple Watch SE";
+        if (lower.equals("ultra")) return "Apple Watch Ultra";
+        if (lower.startsWith("apple watch")) return model;
+        return "Apple Watch " + model;
+    }
+
+    /**
      * 尝试读取 Apple Watch 的设备名称（例如用户自定义的名称）；系统蓝牙信息通常只暴露名称
      * “Apple Watch”，不包含 Series/Ultra/SE 这类具体型号。无 root 或未找到时返回 null。
      */
     public static String queryWatchName() {
-        String out = runSu("grep '^Name = ' /data/misc/bluedroid/bt_remote_dev_info.conf 2>/dev/null");
+        String out = runSu("nsenter -t 1 -m -- grep '^Name = ' /data/misc/bluedroid/bt_remote_dev_info.conf 2>/dev/null || grep '^Name = ' /data/misc/bluedroid/bt_remote_dev_info.conf 2>/dev/null");
         if (out == null || "NO_SU".equals(out.trim())) return null;
         String found = null;
         for (String raw : out.split("\n")) {
@@ -229,13 +251,14 @@ public final class LinkGuard {
 
     private static String buildScript(Context app) {
         int minutes = intervalMinutes(app);
+        int intervalSeconds = minutes == 0 ? 10 : minutes * 60;
         return String.join("\n",
                 "#!/system/bin/sh",
                 "# MiLink Bridge link guard",
                 "PIDFILE=" + PID_FILE,
                 "LOG=" + LOG_FILE,
                 "BTFILE=/data/local/tmp/milinkbridge_bt.txt",
-                "INTERVAL=" + (minutes * 60),
+                "INTERVAL=" + intervalSeconds,
                 "THRESHOLD=3",
                 "IPHONE=" + (isEnabled(app) ? 1 : 0),
                 "WATCH=" + (watchEnabled(app) ? 1 : 0),
@@ -314,7 +337,7 @@ public final class LinkGuard {
                 "      IMISS=0; ILOST=0; IROUND=0; IFAILDONE=0; INEXT=0",
                 "    else",
                 "      IMISS=$((IMISS+1)); ILOST=1",
-                "      log \"未检测到 iPhone 连接（连续 $IMISS 次）\"",
+                "      if [ \"$IMISS\" = \"1\" ]; then log \"未检测到 iPhone 连接\"; fi",
                 "      if [ \"$IMISS\" -ge \"$THRESHOLD\" ] && [ \"$NOW\" -ge \"$INEXT\" ]; then",
                 "        IROUND=$((IROUND+1))",
                 "        log \"开始恢复 iPhone 第 $IROUND 轮\"",
@@ -349,7 +372,7 @@ public final class LinkGuard {
                 "      WMISS=0; WLOST=0; WROUND=0; WFAILDONE=0; WNEXT=0",
                 "    else",
                 "      WMISS=$((WMISS+1)); WLOST=1",
-                "      log \"未检测到Apple Watch连接（连续 $WMISS 次）\"",
+                "      if [ \"$WMISS\" = \"1\" ]; then log \"未检测到Apple Watch连接\"; fi",
                 "      if [ \"$WMISS\" -ge \"$THRESHOLD\" ] && [ \"$NOW\" -ge \"$WNEXT\" ]; then",
                 "        WROUND=$((WROUND+1))",
                 "        log \"开始恢复Apple Watch第 $WROUND 轮\"",
