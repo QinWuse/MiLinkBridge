@@ -2802,9 +2802,9 @@ class MainActivity : ComponentActivity() {
             GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     SettingSwitchRow(
-                        title = "Mix Flip系列折叠时自动互通内屏桌面",
+                        title = "MIX Flip系列折叠时自动互通内屏桌面",
                         summary = "和iPhone互通桌面时，合盖后自动切到内屏桌面继续显示，展开或断开后恢复",
-                        extra = "仅限Mix Flip系列可用，普通设备及Fold请谨慎开启\n需在LSPosed中为模块勾选「妙享桌面」作用域",
+                        extra = "仅限MIX Flip系列可用，普通设备及Fold请谨慎开启\n需在LSPosed中为模块勾选「妙享桌面」作用域",
                         checked = flipAutoInner,
                         onCheckedChange = { checked ->
                             flipAutoInner = checked
