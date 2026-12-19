@@ -39,6 +39,8 @@ public final class LinkGuard {
     public static final String KEY_NOTIFY_MODE_WATCH = "guard_notify_mode_watch";
     public static final String KEY_WATCH = "guard_watch";
     public static final String KEY_INTERVAL = "guard_interval_min";
+    public static final String KEY_INTERVAL_IPHONE = "guard_interval_min_iphone";
+    public static final String KEY_INTERVAL_WATCH = "guard_interval_min_watch";
 
     private static final String SCRIPT_FILE = "link_guard.sh";
     private static final String PID_FILE = "/data/local/tmp/milinkbridge_linkguard.pid";
@@ -103,17 +105,38 @@ public final class LinkGuard {
         return prefs(c).getBoolean(KEY_WATCH, false);
     }
 
-    public static int intervalMinutes(Context c) {
-        int v = prefs(c).getInt(KEY_INTERVAL, 1);
+    private static int normalizeInterval(int v) {
         return (v == 0 || v == 1 || v == 2 || v == 5) ? v : 1;
+    }
+
+    /** iPhone 独立检测间隔；旧版本只有共享间隔时沿用旧值。 */
+    public static int intervalMinutesIphone(Context c) {
+        SharedPreferences p = prefs(c);
+        return normalizeInterval(p.getInt(KEY_INTERVAL_IPHONE, p.getInt(KEY_INTERVAL, 1)));
+    }
+
+    /** Apple Watch 独立检测间隔；未单独设置过时沿用旧共享间隔或 iPhone 设置。 */
+    public static int intervalMinutesWatch(Context c) {
+        SharedPreferences p = prefs(c);
+        int fallback = p.contains(KEY_INTERVAL_IPHONE)
+                ? p.getInt(KEY_INTERVAL_IPHONE, 1)
+                : p.getInt(KEY_INTERVAL, 1);
+        return normalizeInterval(p.getInt(KEY_INTERVAL_WATCH, fallback));
     }
 
     public static void setBoolean(Context c, String key, boolean value) {
         prefs(c).edit().putBoolean(key, value).apply();
     }
 
-    public static void setInterval(Context c, int minutes) {
-        prefs(c).edit().putInt(KEY_INTERVAL, minutes).apply();
+    public static void setIntervalIphone(Context c, int minutes) {
+        prefs(c).edit()
+                .putInt(KEY_INTERVAL_IPHONE, minutes)
+                .putInt(KEY_INTERVAL, minutes)
+                .apply();
+    }
+
+    public static void setIntervalWatch(Context c, int minutes) {
+        prefs(c).edit().putInt(KEY_INTERVAL_WATCH, minutes).apply();
     }
 
     /** 按当前开关重建 / 停止守护脚本。 */
@@ -260,15 +283,26 @@ public final class LinkGuard {
     }
 
     private static String buildScript(Context app) {
-        int minutes = intervalMinutes(app);
-        int intervalSeconds = minutes == 0 ? 10 : minutes * 60;
+        int iphoneMinutes = intervalMinutesIphone(app);
+        int watchMinutes = intervalMinutesWatch(app);
+        int iphoneIntervalSeconds = iphoneMinutes == 0 ? 10 : iphoneMinutes * 60;
+        int watchIntervalSeconds = watchMinutes == 0 ? 10 : watchMinutes * 60;
+        boolean iphoneOn = isEnabled(app);
+        boolean watchOn = watchEnabled(app);
+        int tickSeconds;
+        if (iphoneOn && watchOn) tickSeconds = Math.min(iphoneIntervalSeconds, watchIntervalSeconds);
+        else if (iphoneOn) tickSeconds = iphoneIntervalSeconds;
+        else if (watchOn) tickSeconds = watchIntervalSeconds;
+        else tickSeconds = 10;
         return String.join("\n",
                 "#!/system/bin/sh",
                 "# MiLink Bridge link guard",
                 "PIDFILE=" + PID_FILE,
                 "LOG=" + LOG_FILE,
                 "BTFILE=/data/local/tmp/milinkbridge_bt.txt",
-                "INTERVAL=" + intervalSeconds,
+                "INTERVALI=" + iphoneIntervalSeconds,
+                "INTERVALW=" + watchIntervalSeconds,
+                "TICK_SLEEP=" + tickSeconds,
                 "THRESHOLD=3",
                 "IPHONE=" + (isEnabled(app) ? 1 : 0),
                 "WATCH=" + (watchEnabled(app) ? 1 : 0),
@@ -288,6 +322,8 @@ public final class LinkGuard {
                 "WROUND=0",
                 "INEXT=0",
                 "WNEXT=0",
+                "INEXTCHECK=0",
+                "WNEXTCHECK=0",
                 "ILOST=0",
                 "WLOST=0",
                 "IFAILDONE=0",
@@ -295,7 +331,7 @@ public final class LinkGuard {
                 "TICK=0",
                 "log() { echo \"$(date '+%m-%d %H:%M:%S') $1\" >> \"$LOG\"; }",
                 "notify() { am broadcast --include-stopped-packages -a io.github.qinwuse.milinkbridge.action.GUARD_NOTIFY -n io.github.qinwuse.milinkbridge/.app.GuardNotifyReceiver --es text \"$1\" >/dev/null 2>&1; }",
-                "log \"守护启动 interval=${INTERVAL}s iphone=$IPHONE watch=$WATCH\"",
+                "log \"守护启动 iphone_interval=${INTERVALI}s watch_interval=${INTERVALW}s iphone=$IPHONE watch=$WATCH\"",
                 "refresh_bt() { dumpsys bluetooth_manager 2>/dev/null > \"$BTFILE\"; }",
                 "iphone_conn() { grep -A3 'appName: com.milink.service' \"$BTFILE\" 2>/dev/null | grep -c 'Connection(connId'; }",
                 "watch_conn() { grep 'L2CAP_LE' \"$BTFILE\" 2>/dev/null | grep 'STATE_CONNECTED' | grep -vc '00:00:00:00:00:00'; }",
@@ -327,17 +363,20 @@ public final class LinkGuard {
                 "  NOW=$(date +%s)",
                 "  if [ \"$PAUSECALL\" = \"1\" ]; then",
                 "    CS=$(dumpsys telephony.registry 2>/dev/null | grep -m1 'mCallState=' | tr -dc '0-9')",
-                "    if [ -n \"$CS\" ] && [ \"$CS\" != \"0\" ]; then sleep \"$INTERVAL\"; continue; fi",
+                "    if [ -n \"$CS\" ] && [ \"$CS\" != \"0\" ]; then sleep \"$TICK_SLEEP\"; continue; fi",
                 "  fi",
                 "  if [ \"$IPHONE\" = \"1\" ] || [ \"$WATCH\" = \"1\" ]; then",
                 "    BON=$(settings get global bluetooth_on 2>/dev/null)",
                 "    if [ \"$BON\" != \"1\" ]; then svc bluetooth enable >/dev/null 2>&1; sleep 3; fi",
                 "  fi",
-                "  refresh_bt",
+                "  INEED=0; WNEED=0",
+                "  if [ \"$IPHONE\" = \"1\" ] && [ \"$NOW\" -ge \"$INEXTCHECK\" ]; then INEED=1; INEXTCHECK=$((NOW+INTERVALI)); fi",
+                "  if [ \"$WATCH\" = \"1\" ] && [ \"$NOW\" -ge \"$WNEXTCHECK\" ]; then WNEED=1; WNEXTCHECK=$((NOW+INTERVALW)); fi",
+                "  if [ \"$INEED\" = \"1\" ] || [ \"$WNEED\" = \"1\" ]; then refresh_bt; fi",
                 "  TICK=$((TICK+1))",
                 "  if [ $((TICK % 30)) -eq 0 ]; then log \"守护运行中 已检查 $TICK 次\"; fi",
                 // 只看互联服务自己的 GATT 连接，避免把耳机、电脑等设备的连接算成「链路正常」
-                "  if [ \"$IPHONE\" = \"1\" ]; then",
+                "  if [ \"$IPHONE\" = \"1\" ] && [ \"$INEED\" = \"1\" ]; then",
                 "    ICONN=$(iphone_conn); [ -z \"$ICONN\" ] && ICONN=0",
                 "    if [ \"$ICONN\" -gt 0 ]; then",
                 "      if [ \"$ILOST\" = \"1\" ] || [ \"$IMISS\" -gt 0 ] || [ \"$IROUND\" -gt 0 ]; then",
@@ -372,7 +411,7 @@ public final class LinkGuard {
                 "    fi",
                 "  fi",
                 // Apple Watch 走 L2CAP_LE，而非 GATT Connection，需单独检测
-                "  if [ \"$WATCH\" = \"1\" ]; then",
+                "  if [ \"$WATCH\" = \"1\" ] && [ \"$WNEED\" = \"1\" ]; then",
                 "    WCONN=$(watch_conn); [ -z \"$WCONN\" ] && WCONN=0",
                 "    if [ \"$WCONN\" -gt 0 ]; then",
                 "      if [ \"$WLOST\" = \"1\" ] || [ \"$WMISS\" -gt 0 ] || [ \"$WROUND\" -gt 0 ]; then",
@@ -406,7 +445,7 @@ public final class LinkGuard {
                 "      fi",
                 "    fi",
                 "  fi",
-                "  sleep \"$INTERVAL\"",
+                "  sleep \"$TICK_SLEEP\"",
                 "done",
                 "");
     }

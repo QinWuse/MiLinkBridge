@@ -32,6 +32,11 @@ public class StatusNotificationService extends Service {
     private static final String TAG = "MiLinkBridgeStatus";
     public static final String PREFS = "milinkbridge_ui";
     public static final String KEY_ENABLED = "status_notification_enabled";
+    public static final String KEY_TITLE = "status_notification_title";
+    public static final String KEY_NAME_IPHONE = "status_notification_name_iphone";
+    public static final String KEY_NAME_WATCH = "status_notification_name_watch";
+    public static final String DEFAULT_TITLE = "MiLink Bridge";
+    private static final String ACTION_REFRESH = "io.github.qinwuse.milinkbridge.action.REFRESH_STATUS_NOTIFICATION";
     private static final String CHANNEL_ID = "milinkbridge_conn_status";
     private static final int NOTIF_ID = 0x4d4c; // "ML"
     private static final long POLL_MS = 15_000L;
@@ -57,6 +62,63 @@ public class StatusNotificationService extends Service {
         SharedPreferences p = context.getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         p.edit().putBoolean(KEY_ENABLED, enabled).apply();
+    }
+
+    private static String cleanText(String value, int maxLength) {
+        if (value == null) return "";
+        String cleaned = value.replace('\n', ' ').replace('\r', ' ').trim();
+        if (cleaned.length() > maxLength) cleaned = cleaned.substring(0, maxLength).trim();
+        return cleaned;
+    }
+
+    private static String readPref(Context context, String key) {
+        SharedPreferences p = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return cleanText(p.getString(key, ""), 24);
+    }
+
+    public static String getTitle(Context context) {
+        String value = readPref(context, KEY_TITLE);
+        return value.isEmpty() ? DEFAULT_TITLE : value;
+    }
+
+    public static void setTitle(Context context, String value) {
+        SharedPreferences p = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        p.edit().putString(KEY_TITLE, cleanText(value, 24)).apply();
+    }
+
+    /** 留空表示跟随实际设备名称。 */
+    public static String getNameIphone(Context context) {
+        return readPref(context, KEY_NAME_IPHONE);
+    }
+
+    public static void setNameIphone(Context context, String value) {
+        SharedPreferences p = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        p.edit().putString(KEY_NAME_IPHONE, cleanText(value, 24)).apply();
+    }
+
+    /** 留空表示跟随实际设备型号。 */
+    public static String getNameWatch(Context context) {
+        return readPref(context, KEY_NAME_WATCH);
+    }
+
+    public static void setNameWatch(Context context, String value) {
+        SharedPreferences p = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        p.edit().putString(KEY_NAME_WATCH, cleanText(value, 24)).apply();
+    }
+
+    /** 请求常驻通知立即用最新标题/设备名称刷新。 */
+    public static void requestRefresh(Context context) {
+        try {
+            Intent intent = new Intent(context.getApplicationContext(), StatusNotificationService.class)
+                    .setAction(ACTION_REFRESH);
+            context.getApplicationContext().startService(intent);
+        } catch (Throwable error) {
+            Log.w(TAG, "refresh failed: " + error);
+        }
     }
 
     public static void start(Context context) {
@@ -100,6 +162,10 @@ public class StatusNotificationService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_REFRESH.equals(intent.getAction())) {
+            mainHandler.removeCallbacks(pollRunnable);
+            mainHandler.post(pollRunnable);
+        }
         return START_STICKY;
     }
 
@@ -164,7 +230,7 @@ public class StatusNotificationService extends Service {
                 : new Notification.Builder(this);
         return builder
                 .setSmallIcon(R.drawable.ic_stat_conn)
-                .setContentTitle("MiLink Bridge")
+                .setContentTitle(getTitle(this))
                 .setContentText(s.summary)
                 .setStyle(new Notification.BigTextStyle()
                         .bigText(s.summary))
@@ -236,34 +302,36 @@ public class StatusNotificationService extends Service {
             iphoneConn = moduleActive && !lastDevice.isEmpty();
         }
 
+        String customIphone = getNameIphone(this);
         String iphoneLine;
         String iphoneShort;
         if (iphoneConn) {
-            if (!lastDevice.isEmpty()) {
-                iphoneLine = lastDevice + "：正在同步通知";
-                iphoneShort = lastDevice + " 已连接";
-            } else {
-                iphoneLine = "iPhone：已连接";
-                iphoneShort = "iPhone 已连接";
-            }
+            String shown = customIphone.isEmpty()
+                    ? (lastDevice.isEmpty() ? "iPhone" : lastDevice)
+                    : customIphone;
+            iphoneLine = shown + "：正在同步通知";
+            iphoneShort = shown + " 已连接";
         } else {
-            iphoneLine = "iPhone：未连接";
-            iphoneShort = "iPhone 未连接";
+            String shown = customIphone.isEmpty() ? "iPhone" : customIphone;
+            iphoneLine = shown + "：未连接";
+            iphoneShort = shown + " 未连接";
         }
 
         String watchLine;
         String watchShort;
+        String customWatch = getNameWatch(this);
         String watchModel = resolveWatchModel(rootOk);
         String watchLabel = compactWatchLabel(watchModel);
+        String watchBase = customWatch.isEmpty() ? watchLabel : customWatch;
         if (!rootOk) {
-            watchLine = watchLabel + "：状态未知";
-            watchShort = fitWatchStatus(watchLabel, "状态未知");
+            watchLine = watchBase + "：状态未知";
+            watchShort = fitWatchStatus(watchBase, "状态未知");
         } else if (watchConn) {
-            watchLine = watchLabel + "：已连接";
-            watchShort = fitWatchStatus(watchLabel, "已连接");
+            watchLine = watchBase + "：已连接";
+            watchShort = fitWatchStatus(watchBase, "已连接");
         } else {
-            watchLine = watchLabel + "：未连接";
-            watchShort = fitWatchStatus(watchLabel, "未连接");
+            watchLine = watchBase + "：未连接";
+            watchShort = fitWatchStatus(watchBase, "未连接");
         }
         // 手机和手表分成两行显示，手表使用完整型号名，避免与手机用点拼接后自动折行
         String summary = iphoneShort + "\n" + watchShort;
@@ -289,17 +357,25 @@ public class StatusNotificationService extends Service {
      * 型号 + 状态过长时（例如 Apple Watch Series 10 46mm 蜂窝版已连接），省略 Apple Watch
      * 品牌前缀但保留 Series/SE/Ultra、尺寸与蜂窝版等完整型号信息，保证整行不被截断。
      */
+    private static String joinWatchStatus(String label, String status) {
+        if (label == null || label.isEmpty()) return status;
+        char last = label.charAt(label.length() - 1);
+        if (last < 0x2E80 && last != ' ') return label + " " + status;
+        return label + status;
+    }
+
     private static String fitWatchStatus(String label, String status) {
-        String full = label + status;
+        String full = joinWatchStatus(label, status);
         if (visualUnits(full) <= 18.5f) return full;
         // 保留 Apple Watch 品牌，Series 10 这类较长型号用官方常用缩写 S10
         String compactSeries = label.replace("Apple Watch Series ", "Apple Watch S");
-        if (!compactSeries.equals(label) && visualUnits(compactSeries + status) <= 18.5f) {
-            return compactSeries + status;
+        if (!compactSeries.equals(label)) {
+            String shortenedSeries = joinWatchStatus(compactSeries, status);
+            if (visualUnits(shortenedSeries) <= 18.5f) return shortenedSeries;
         }
         String prefix = "Apple Watch ";
         if (label.startsWith(prefix)) {
-            String shortened = label.substring(prefix.length()).trim() + status;
+            String shortened = joinWatchStatus(label.substring(prefix.length()).trim(), status);
             if (visualUnits(shortened) <= 18.5f) return shortened;
         }
         return full;

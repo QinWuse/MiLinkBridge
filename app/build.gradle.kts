@@ -24,8 +24,8 @@ android {
         applicationId = "io.github.qinwuse.milinkbridge"
         minSdk = 34
         targetSdk = 36
-        versionCode = 30
-        versionName = "1.0.11"
+        versionCode = 31
+        versionName = "1.0.12"
     }
 
     signingConfigs {

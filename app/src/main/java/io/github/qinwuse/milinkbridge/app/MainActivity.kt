@@ -217,8 +217,13 @@ class MainActivity : ComponentActivity() {
     private var guardNotifyModeIphone by mutableIntStateOf(0)
     private var guardNotifyModeWatch by mutableIntStateOf(0)
     private var guardWatch by mutableStateOf(false)
-    private var guardInterval by mutableIntStateOf(1)
+    private var guardIntervalIphone by mutableIntStateOf(1)
+    private var guardIntervalWatch by mutableIntStateOf(1)
     private var appStoreRegion by mutableStateOf(BridgeContract.DEFAULT_REGION)
+    private var statusNotifTitle by mutableStateOf("")
+    private var statusNotifNameIphone by mutableStateOf("")
+    private var statusNotifNameWatch by mutableStateOf("")
+    private var statusEditDraft by mutableStateOf("")
     private var statusTitle by mutableStateOf("正在检测状态…")
     private var statusDetail by mutableStateOf("检查模块是否激活、互联服务是否安装")
     private var heroLine1 by mutableStateOf("正在检测状态…")
@@ -307,7 +312,11 @@ class MainActivity : ComponentActivity() {
         guardNotifyModeIphone = LinkGuard.notifyModeIphone(this)
         guardNotifyModeWatch = LinkGuard.notifyModeWatch(this)
         guardWatch = LinkGuard.watchEnabled(this)
-        guardInterval = LinkGuard.intervalMinutes(this)
+        guardIntervalIphone = LinkGuard.intervalMinutesIphone(this)
+        guardIntervalWatch = LinkGuard.intervalMinutesWatch(this)
+        statusNotifTitle = StatusNotificationService.getTitle(this)
+        statusNotifNameIphone = StatusNotificationService.getNameIphone(this)
+        statusNotifNameWatch = StatusNotificationService.getNameWatch(this)
         applyOrientation()
         setContent {
             val controller = remember(themeMode) { ThemeController(themeModeFor(themeMode)) }
@@ -1165,7 +1174,8 @@ class MainActivity : ComponentActivity() {
         KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式"),
         GUARD_NOTIFY_IPHONE("iPhone 连接状态改变通知", ""),
         GUARD_NOTIFY_WATCH("Apple Watch连接状态改变通知", ""),
-        GUARD_INTERVAL("检测间隔", ""),
+        GUARD_INTERVAL_IPHONE("iPhone检测间隔", ""),
+        GUARD_INTERVAL_WATCH("Apple Watch检测间隔", ""),
         BACKGROUND("APP背景", "更改APP的背景样式"),
         EXPERIMENTAL("实验性功能", "不保证生效"),
         UPDATE_SOURCE("检查更新来源", "选择检查更新时使用的站点")
@@ -1180,6 +1190,9 @@ class MainActivity : ComponentActivity() {
         data object HistoryTimeCustom : DialogState
         data object HistoryRetention : DialogState
         data object FromName : DialogState
+        data object StatusTitle : DialogState
+        data object StatusIphoneName : DialogState
+        data object StatusWatchName : DialogState
         data class Update(
             val title: String,
             val message: String,
@@ -2093,6 +2106,48 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        item(key = "card_status_notification") {
+            GlassCardBox(backdrop) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SettingSwitchRow(
+                        title = "连接状态常驻通知",
+                        summary = "在通知栏常驻显示iPhone与Apple Watch的连接状态",
+                        checked = statusNotifEnabled,
+                        onCheckedChange = { checked -> setStatusNotification(checked) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "常驻通知标题",
+                        summary = "修改常驻通知标题；留空恢复默认",
+                        value = statusNotifTitle.ifEmpty { StatusNotificationService.DEFAULT_TITLE },
+                        onClick = {
+                            statusEditDraft = statusNotifTitle
+                            dialog = DialogState.StatusTitle
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "iPhone设备名称",
+                        summary = "修改常驻通知显示的名称；留空跟随设备",
+                        value = if (statusNotifNameIphone.isEmpty()) "跟随设备名称" else statusNotifNameIphone,
+                        onClick = {
+                            statusEditDraft = statusNotifNameIphone
+                            dialog = DialogState.StatusIphoneName
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "Apple Watch设备名称",
+                        summary = "修改常驻通知显示的名称；留空跟随型号",
+                        value = if (statusNotifNameWatch.isEmpty()) "跟随设备名称" else statusNotifNameWatch,
+                        onClick = {
+                            statusEditDraft = statusNotifNameWatch
+                            dialog = DialogState.StatusWatchName
+                        }
+                    )
+                }
+            }
+        }
         item(key = "card_keepalive") {
             GlassCardBox(backdrop) {
                 SettingsNavRow(
@@ -2133,13 +2188,6 @@ class MainActivity : ComponentActivity() {
                             applyOrientation()
                             toast(if (checked) "已锁定竖屏" else "已允许自动旋转")
                         }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingSwitchRow(
-                        title = "连接状态常驻通知",
-                        summary = "在通知栏常驻显示iPhone与Apple Watch的连接状态",
-                        checked = statusNotifEnabled,
-                        onCheckedChange = { checked -> setStatusNotification(checked) }
                     )
                 }
             }
@@ -2833,11 +2881,11 @@ class MainActivity : ComponentActivity() {
                     SettingsNavRow(
                         title = "检测间隔",
                         summary = null,
-                        value = guardIntervalLabel(guardInterval),
-                        enabled = guardEnabled || guardWatch,
+                        value = guardIntervalLabel(guardIntervalIphone),
+                        enabled = guardEnabled,
                         onClick = {
                             settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
-                            settingsSubPage = SettingsSubPage.GUARD_INTERVAL
+                            settingsSubPage = SettingsSubPage.GUARD_INTERVAL_IPHONE
                         }
                     )
                 }
@@ -2897,7 +2945,18 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.width(12.dp))
                         SelectorChip("测试")
                     }
-                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "检测间隔",
+                        summary = null,
+                        value = guardIntervalLabel(guardIntervalWatch),
+                        enabled = guardWatch,
+                        onClick = {
+                            settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
+                            settingsSubPage = SettingsSubPage.GUARD_INTERVAL_WATCH
+                        }
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
             GlassCardBox(backdrop) {
@@ -3026,19 +3085,27 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            SettingsSubPage.GUARD_INTERVAL -> {
+            SettingsSubPage.GUARD_INTERVAL_IPHONE, SettingsSubPage.GUARD_INTERVAL_WATCH -> {
+                val isIphone = subPage == SettingsSubPage.GUARD_INTERVAL_IPHONE
+                val currentInterval = if (isIphone) guardIntervalIphone else guardIntervalWatch
                 listOf(0, 1, 2, 5).map { minutes ->
                     SubOption(
                         title = if (minutes == 0) "实时监测" else "${minutes} 分钟",
                         summary = if (minutes == 0) "每10秒检测一次，需要后台持续运行，会明显增加耗电" else null,
-                        selected = guardInterval == minutes,
+                        selected = currentInterval == minutes,
                         onClick = {
-                            guardInterval = minutes
-                            LinkGuard.setInterval(context, minutes)
+                            if (isIphone) {
+                                guardIntervalIphone = minutes
+                                LinkGuard.setIntervalIphone(context, minutes)
+                            } else {
+                                guardIntervalWatch = minutes
+                                LinkGuard.setIntervalWatch(context, minutes)
+                            }
                             LinkGuard.syncAsync(context)
+                            val who = if (isIphone) "iPhone" else "Apple Watch"
                             toast(
-                                if (minutes == 0) "检测间隔：实时监测（会明显增加耗电）"
-                                else "检测间隔：${minutes}分钟"
+                                if (minutes == 0) "${who}检测间隔：实时监测（会明显增加耗电）"
+                                else "${who}检测间隔：${minutes}分钟"
                             )
                         }
                     )
@@ -3728,6 +3795,108 @@ class MainActivity : ComponentActivity() {
                                 dialog = null
                                 loadData()
                                 toast("通知记录将保存 ${days}天")
+                            }
+                        )
+                    }
+                }
+            }
+            DialogState.StatusTitle,
+            DialogState.StatusIphoneName,
+            DialogState.StatusWatchName -> {
+                val isTitle = current == DialogState.StatusTitle
+                val isWatch = current == DialogState.StatusWatchName
+                val dialogTitle = when {
+                    isTitle -> "常驻通知标题"
+                    isWatch -> "Apple Watch设备名称"
+                    else -> "iPhone设备名称"
+                }
+                val dialogSummary = when {
+                    isTitle -> "修改常驻通知标题；留空恢复默认"
+                    isWatch -> "修改常驻通知显示的Apple Watch名称；留空跟随设备型号"
+                    else -> "修改常驻通知显示的iPhone名称；留空跟随设备名称"
+                }
+                val placeholder = when {
+                    isTitle -> "默认：MiLink Bridge（留空恢复默认）"
+                    isWatch -> "例如：我的手表（留空跟随设备型号）"
+                    else -> "例如：我的iPhone（留空跟随设备名称）"
+                }
+                GlassDialog(
+                    title = dialogTitle,
+                    summary = dialogSummary,
+                    show = true,
+                    backdrop = backdrop,
+                    onDismissRequest = { dialog = null }
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            BasicTextField(
+                                value = statusEditDraft,
+                                onValueChange = { if (it.length <= 24) statusEditDraft = it },
+                                singleLine = true,
+                                textStyle = MiuixTheme.textStyles.body1.copy(
+                                    color = MiuixTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MiuixTheme.colorScheme.onSurface),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { innerTextField ->
+                                    Box {
+                                        if (statusEditDraft.isEmpty()) {
+                                            Text(
+                                                text = placeholder,
+                                                style = MiuixTheme.textStyles.body1,
+                                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        val preview = when {
+                            isTitle -> statusEditDraft.trim().ifEmpty { StatusNotificationService.DEFAULT_TITLE }
+                            isWatch -> (statusEditDraft.trim().ifEmpty { "Apple Watch" }) + " 已连接"
+                            else -> (statusEditDraft.trim().ifEmpty { "iPhone" }) + " 已连接"
+                        }
+                        Text(
+                            text = if (isTitle) "预览标题：$preview" else "预览：$preview",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        DialogButtons(
+                            confirmText = "保存",
+                            onConfirm = {
+                                val appContext = this@MainActivity
+                                val value = statusEditDraft.trim()
+                                if (isTitle) {
+                                    StatusNotificationService.setTitle(appContext, value)
+                                    statusNotifTitle = StatusNotificationService.getTitle(appContext)
+                                } else if (isWatch) {
+                                    StatusNotificationService.setNameWatch(appContext, value)
+                                    statusNotifNameWatch = StatusNotificationService.getNameWatch(appContext)
+                                } else {
+                                    StatusNotificationService.setNameIphone(appContext, value)
+                                    statusNotifNameIphone = StatusNotificationService.getNameIphone(appContext)
+                                }
+                                if (statusNotifEnabled) StatusNotificationService.requestRefresh(appContext)
+                                dialog = null
+                                toast(
+                                    when {
+                                        isTitle && value.isEmpty() -> "已恢复默认常驻通知标题"
+                                        isTitle -> "常驻通知标题已更新"
+                                        isWatch && value.isEmpty() -> "Apple Watch名称已恢复跟随设备"
+                                        isWatch -> "常驻通知Apple Watch名称已更新"
+                                        value.isEmpty() -> "iPhone名称已恢复跟随设备"
+                                        else -> "常驻通知iPhone名称已更新"
+                                    }
+                                )
                             }
                         )
                     }
