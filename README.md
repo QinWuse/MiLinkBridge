@@ -1,15 +1,15 @@
 # MiLink Bridge
 
-把 iPhone 的通知映射到小米手机通知栏的 LSPosed 模块，解除小米澎湃互联官方的应用白名单限制，面向 HyperOS 4 / Android 14+。
+把 iPhone 的通知映射到小米手机通知栏的 LSPosed 模块，解除小米澎湃互联官方的应用白名单限制，并提供 iPhone / Apple Watch 连接守护、连接状态常驻通知与 HyperOS 风格管理界面，面向 HyperOS 4 / Android 14+。
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-1.0.1-blue)
+![Version](https://img.shields.io/badge/version-1.0.13-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
 
-手机通过小米澎湃互联连接 iPhone 后，iPhone 的通知默认只能同步电话、短信等少数几个应用。本模块 Hook 互联服务内部的过滤逻辑，让**所有应用**的 iPhone 通知都能出现在小米通知栏，并按 iOS 包名自动补上对应的应用图标和名称。同时提供 HyperOS 风格的管理界面：柔光玻璃 Dock、状态卡片、按应用开关同步、可筛选的通知历史。
+手机通过小米澎湃互联连接 iPhone 后，iPhone 的通知默认只能同步电话、短信等少数几个应用。本模块 Hook 互联服务内部的过滤逻辑，让**所有应用**的 iPhone 通知都能出现在小米通知栏，并按 iOS 包名自动补上对应的应用图标和名称。同时提供 HyperOS 风格的管理界面：柔光玻璃 Dock、状态卡片、按应用开关同步、可筛选的通知历史，以及 iPhone / Apple Watch 连接守护、连接状态常驻通知和自定义通知外观。
 
 ## 说明
 
@@ -69,6 +69,7 @@
 | 本地保存策略 | 「本地保存通知记录」可设置 1–30 天或永久保存（默认 30 天），超期记录在读写时自动清理，总量上限 300 条 |
 | 通知标题设备名称 | 自定义通知标题竖线后显示的设备名（如统一改成「iPhone」），留空则跟随真实设备名；修改后新到达的通知立即生效 |
 | 发送测试通知 | 在互联服务进程内直接模拟一条 iPhone 入站通知，不经过 iPhone 即可预览通知样式、图标与标题中的设备名称 |
+| 连接守护与状态常驻通知 | iPhone 与 Apple Watch 拥有独立连接守护和检测间隔；通知栏常驻显示连接状态，可自定义通知标题及设备显示名称，并支持状态改变通知与测试通知 |
 | 悬浮 Dock 栏 | 柔光玻璃悬浮导航：模块设置 / 应用开关 / 通知历史，图标在文字下方，可拖动滑块切换；图标下方文字可一键隐藏；竖屏停靠底部，横屏停靠左侧 |
 | 状态卡片 | 三行状态（模块运行中、iPhone 通知正在同步、更新时间）+ 当前 iPhone 型号 + 今日同步 / 记录应用 / 已拦截统计 |
 | 外观与系统 | 外观模式（跟随系统 / 浅色 / 深色）、显示导航栏文字、锁定竖屏（关闭后跟随系统旋转）、检查更新 |
@@ -77,7 +78,7 @@
 | 重复通知去重 | 展示前做两层比对：① 与小米本机近期通知比对（同应用、标题/正文归一化 + 字符 bigram 相似度）；② 对已展示过的通知按设备、应用、通知 UID、日期与正文生成 SHA-256 指纹并持久化。命中任一层即跳过 |
 | 重启重推静默 / 调试模式 | MiLink 在服务重启或蓝牙重连后会重推旧通知，原始时间超过 2 分钟的默认静默跳过；打开「调试模式」后全部展示并跳过去重 |
 | 后台保活 | 关闭 / Root 自动保活 / 手动设置（无需 Root）三选一：Root 方式加电池白名单、活跃待机桶并持续降低 `oom_score_adj`；手动方式提供一键跳转系统设置的引导 |
-| 在线检查更新 | 请求 GitHub Releases API 对比版本号，有新版本时展示更新说明并可直接前往下载 APK |
+| 在线检查更新 | 启动时自动检查版本并支持手动检查；发现新版本时展示更新说明并可直接在应用内下载安装，支持 GitHub 主站、镜像仓库与国内镜像 |
 
 **不支持的范围**
 
@@ -135,7 +136,7 @@
 | 系统 | HyperOS OS4.0.5.0.XOHCNXM（Android 17） |
 | Root | KernelSU + LSPosed 2.2.2（libxposed API 101） |
 | 小米互联服务 | `com.milink.service` 18.2.5.0 |
-| 应用版本 | v1.0.1（versionCode 20） |
+| 应用版本 | v1.0.13（versionCode 33） |
 
 **其它设备**
 
