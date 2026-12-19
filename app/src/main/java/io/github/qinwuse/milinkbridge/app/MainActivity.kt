@@ -2008,7 +2008,7 @@ class MainActivity : ComponentActivity() {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     SettingsNavRow(
                         title = "外观模式",
-                        summary = "跟随系统、浅色或深色",
+                        summary = null,
                         value = themeLabel(themeMode),
                         onClick = { settingsSubPage = SettingsSubPage.THEME }
                     )
@@ -2768,7 +2768,7 @@ class MainActivity : ComponentActivity() {
             GlassCardBox(backdrop) {
                 SettingsNavRow(
                     title = "APP背景",
-                    summary = "更改APP的背景样式，支持默认、纯色或自定义图片",
+                    summary = null,
                     value = bgModeLabel(bgMode),
                     onClick = {
                         settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
