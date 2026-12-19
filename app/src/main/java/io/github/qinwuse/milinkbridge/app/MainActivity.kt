@@ -243,6 +243,7 @@ class MainActivity : ComponentActivity() {
     private var importingPack by mutableStateOf(false)
     private var customPackCount by mutableIntStateOf(0)
     private var updateChecking by mutableStateOf(false)
+    private var updateSource by mutableIntStateOf(0)
     private var dialog by mutableStateOf<DialogState?>(null)
     private var settingsSubPage by mutableStateOf<SettingsSubPage?>(null)
     private var settingsSubPageReturn by mutableStateOf<SettingsSubPage?>(null)
@@ -287,6 +288,7 @@ class MainActivity : ComponentActivity() {
         lockPortrait = prefs().getBoolean(KEY_LOCK_PORTRAIT, true)
         statusNotifEnabled = StatusNotificationService.isEnabled(this)
         bgMode = prefs().getString(KEY_BG_MODE, BG_DEFAULT) ?: BG_DEFAULT
+        updateSource = prefs().getInt(KEY_UPDATE_SOURCE, 0)
         if (bgMode == BG_IMAGE && !backgroundImageFile().exists()) bgMode = BG_DEFAULT
         historyRetentionDays = prefs().getInt(
             BridgeContract.PREF_HISTORY_RETENTION_DAYS,
@@ -953,7 +955,7 @@ class MainActivity : ComponentActivity() {
     private fun checkForUpdate() {
         if (updateChecking) return
         updateChecking = true
-        UpdateChecker.checkAsync(BuildConfig.VERSION_NAME) { info, error ->
+        UpdateChecker.checkAsync(BuildConfig.VERSION_NAME, updateSource == 1) { info, error ->
             mainHandler.post {
                 updateChecking = false
                 if (isFinishing || isDestroyed) return@post
@@ -965,7 +967,7 @@ class MainActivity : ComponentActivity() {
                 Log.i(TAG, "update check ok: latest=${info.tagName} current=${BuildConfig.VERSION_NAME} newer=${info.newer}")
                 if (!info.newer) {
                     toast(
-                        "当前版本：v${versionLabel()}\nGitHub最新版本：${info.tagName}\n已是最新版本",
+                        "当前版本：v${versionLabel()}\n最新版本：${info.tagName}\n已是最新版本",
                         long = true
                     )
                     return@post
@@ -973,7 +975,7 @@ class MainActivity : ComponentActivity() {
                 var notes = info.body?.trim().orEmpty()
                 if (notes.length > 1400) notes = notes.take(1400) + "…"
                 val downloadUrl = if (!info.apkUrl.isNullOrEmpty()) info.apkUrl else info.htmlUrl
-                val message = "当前版本：v${versionLabel()}\nGitHub最新版本：${info.tagName}\n\n$notes"
+                val message = "当前版本：v${versionLabel()}\n最新版本：${info.tagName}\n\n$notes"
                 dialog = DialogState.Update("发现新版本 ${info.tagName}", message, downloadUrl, info.htmlUrl)
             }
         }
@@ -1076,7 +1078,8 @@ class MainActivity : ComponentActivity() {
         GUARD_NOTIFY_WATCH("Apple Watch连接状态改变通知", ""),
         GUARD_INTERVAL("检测间隔", ""),
         BACKGROUND("APP背景", "更改APP的背景样式"),
-        EXPERIMENTAL("实验性功能", "不保证生效")
+        EXPERIMENTAL("实验性功能", "不保证生效"),
+        UPDATE_SOURCE("检查更新来源", "选择检查更新时使用的站点")
     }
 
     private sealed interface DialogState {
@@ -1927,7 +1930,9 @@ class MainActivity : ComponentActivity() {
                             "尚未导入自定义图标包"
                         },
                         style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                        textAlign = if (customPackCount == 0) TextAlign.Center else TextAlign.Start,
+                        modifier = if (customPackCount == 0) Modifier.fillMaxWidth() else Modifier
                     )
                 }
             }
@@ -2090,7 +2095,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "当前版本v${versionLabel()}\n从GitHub获取最新版本",
+                                text = "当前版本v${versionLabel()}\n从${if (updateSource == 1) "镜像仓库" else "GitHub"}获取最新版本",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                             )
@@ -2104,6 +2109,13 @@ class MainActivity : ComponentActivity() {
                         summary = "查看项目源码、提交问题与下载最新版本",
                         value = null,
                         onClick = { openExternalUrl(GITHUB_REPO_URL) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "检查更新来源",
+                        summary = "主站不稳定时可切换镜像",
+                        value = if (updateSource == 1) "镜像仓库" else "GitHub 主站",
+                        onClick = { settingsSubPage = SettingsSubPage.UPDATE_SOURCE }
                     )
                     if (COOLAPK_PROFILE_URL.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
@@ -2945,6 +2957,28 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            SettingsSubPage.UPDATE_SOURCE -> listOf(
+                SubOption(
+                    title = "GitHub 主站",
+                    summary = "从 GitHub 原仓库获取最新版本",
+                    selected = updateSource == 0,
+                    onClick = {
+                        updateSource = 0
+                        prefs().edit().putInt(KEY_UPDATE_SOURCE, 0).apply()
+                        toast("检查更新来源：GitHub 主站")
+                    }
+                ),
+                SubOption(
+                    title = "镜像仓库",
+                    summary = "从 LSPosed 镜像仓库获取最新版本",
+                    selected = updateSource == 1,
+                    onClick = {
+                        updateSource = 1
+                        prefs().edit().putInt(KEY_UPDATE_SOURCE, 1).apply()
+                        toast("检查更新来源：镜像仓库")
+                    }
+                )
+            )
             SettingsSubPage.BACKGROUND -> listOf(
                 SubOption(
                     title = "默认",
@@ -3742,6 +3776,7 @@ class MainActivity : ComponentActivity() {
         private const val KEY_DOCK_LABELS = "dock_show_labels"
         private const val KEY_LOCK_PORTRAIT = "lock_portrait"
         private const val KEY_BG_MODE = "bg_mode"
+        private const val KEY_UPDATE_SOURCE = "update_source"
         private const val BG_DEFAULT = "default"
         private const val BG_SOLID = "solid"
         private const val BG_IMAGE = "image"

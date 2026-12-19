@@ -21,8 +21,12 @@ final class UpdateChecker {
     private static final String TAG = "MiLinkBridgeUI";
     private static final String LATEST_API =
             "https://api.github.com/repos/QinWuse/MiLinkBridge/releases/latest";
+    private static final String MIRROR_API =
+            "https://api.github.com/repos/Xposed-Modules-Repo/io.github.qinwuse.milinkbridge/releases/latest";
     private static final String RELEASES_PAGE =
             "https://github.com/QinWuse/MiLinkBridge/releases/latest";
+    private static final String MIRROR_RELEASES_PAGE =
+            "https://github.com/Xposed-Modules-Repo/io.github.qinwuse.milinkbridge/releases/latest";
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "MB-UpdateCheck");
@@ -60,10 +64,10 @@ final class UpdateChecker {
      * Fetches the latest release in the background. {@code currentVersion} is
      * the installed BuildConfig.VERSION_NAME (e.g. "0.12.0").
      */
-    static void checkAsync(String currentVersion, Callback callback) {
+    static void checkAsync(String currentVersion, boolean mirror, Callback callback) {
         IO.execute(() -> {
             try {
-                ReleaseInfo info = fetchLatest(currentVersion);
+                ReleaseInfo info = fetchLatest(currentVersion, mirror);
                 callback.onResult(info, null);
             } catch (Throwable error) {
                 Log.w(TAG, "update check failed: " + error);
@@ -72,10 +76,10 @@ final class UpdateChecker {
         });
     }
 
-    private static ReleaseInfo fetchLatest(String currentVersion) throws Exception {
+    private static ReleaseInfo fetchLatest(String currentVersion, boolean mirror) throws Exception {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(LATEST_API).openConnection();
+            connection = (HttpURLConnection) new URL(mirror ? MIRROR_API : LATEST_API).openConnection();
             connection.setConnectTimeout(8000);
             connection.setReadTimeout(10000);
             connection.setRequestProperty("User-Agent", "MiLinkBridge/" + currentVersion);
@@ -94,11 +98,13 @@ final class UpdateChecker {
                 json = sb.toString();
             }
             JSONObject root = new JSONObject(json);
-            String tag = root.optString("tag_name", "").trim();
-            if (tag.isEmpty()) tag = root.optString("name", "").trim();
-            String title = root.optString("name", tag);
+            String rawTag = root.optString("tag_name", "").trim();
+            if (rawTag.isEmpty()) rawTag = root.optString("name", "").trim();
+            String displayTag = displayTag(rawTag, mirror);
+            String title = root.optString("name", displayTag);
             String body = root.optString("body", "");
-            String htmlUrl = root.optString("html_url", RELEASES_PAGE);
+            String htmlUrl = root.optString("html_url",
+                    mirror ? MIRROR_RELEASES_PAGE : RELEASES_PAGE);
             String apkUrl = "";
             JSONArray assets = root.optJSONArray("assets");
             if (assets != null) {
@@ -112,16 +118,27 @@ final class UpdateChecker {
                     }
                 }
             }
-            boolean newer = compareVersions(normalize(tag), normalize(currentVersion)) > 0;
-            return new ReleaseInfo(tag, title, body, htmlUrl, apkUrl, newer);
+            boolean newer = compareVersions(normalize(rawTag), normalize(currentVersion)) > 0;
+            return new ReleaseInfo(displayTag, title, body, htmlUrl, apkUrl, newer);
         } finally {
             if (connection != null) connection.disconnect();
         }
     }
 
+    private static String displayTag(String raw, boolean mirror) {
+        String tag = raw == null ? "" : raw.trim();
+        if (mirror) tag = tag.replaceFirst("^\\d+-", "");
+        if (!tag.isEmpty() && !tag.startsWith("v") && !tag.startsWith("V")) {
+            tag = "v" + tag;
+        }
+        return tag;
+    }
+
     private static String normalize(String version) {
         if (version == null) return "";
         String v = version.trim();
+        // LSPosed 镜像仓库的标签格式为 构建号-版本号，例如 26-1.0.7
+        v = v.replaceFirst("^\\d+-", "");
         if (v.startsWith("v") || v.startsWith("V")) v = v.substring(1);
         int dash = v.indexOf('-');
         if (dash > 0) v = v.substring(0, dash);

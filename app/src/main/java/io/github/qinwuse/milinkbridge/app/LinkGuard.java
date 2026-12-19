@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -179,9 +180,18 @@ public final class LinkGuard {
      * 该信息不包含 GPS/蜂窝版本，也未提供具体代数编号，无法读取时返回 null。
      */
     public static String queryWatchModel() {
+        String appList = runSu("nsenter -t 1 -m -- cat /data/data/com.milink.service/shared_prefs/app_list_prefs.xml 2>/dev/null || cat /data/data/com.milink.service/shared_prefs/app_list_prefs.xml 2>/dev/null");
+        if (appList != null && !"NO_SU".equals(appList.trim())) {
+            String decoded = appList.replace("&quot;", "\"").replace("&amp;", "&");
+            Matcher full = Pattern.compile("\"deviceName\"\\s*:\\s*\"([^\"]*)\"").matcher(decoded);
+            while (full.find()) {
+                String name = full.group(1).trim();
+                if (name.toLowerCase(Locale.ROOT).contains("apple watch")) return name;
+            }
+        }
         String xml = runSu("nsenter -t 1 -m -- cat /data/data/com.milink.service/shared_prefs/apple_watch_storage.xml 2>/dev/null || cat /data/data/com.milink.service/shared_prefs/apple_watch_storage.xml 2>/dev/null");
         if (xml == null || xml.trim().isEmpty() || "NO_SU".equals(xml.trim())) return null;
-        String decoded = xml.replace("&quot;", "\"");
+        String decoded = xml.replace("&quot;", "\"").replace("&amp;", "&");
         Matcher matcher = Pattern.compile("\"awModel\"\\s*:\\s*\"([^\"]*)\"").matcher(decoded);
         if (!matcher.find()) return null;
         String model = matcher.group(1).trim();
