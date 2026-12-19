@@ -210,7 +210,6 @@ class MainActivity : ComponentActivity() {
     private var fromName by mutableStateOf("")
     private var fromNameDraft by mutableStateOf("")
     private var flipAutoInner by mutableStateOf(false)
-    private var watchNotifyUnlock by mutableStateOf(false)
     private var guardEnabled by mutableStateOf(false)
     private var guardRestart by mutableStateOf(true)
     private var guardBtToggle by mutableStateOf(false)
@@ -448,7 +447,6 @@ class MainActivity : ComponentActivity() {
         autoIconEnabled = true
         fromName = ""
         flipAutoInner = false
-        watchNotifyUnlock = false
         var apps: Set<String> = emptySet()
         try {
             contentResolver.query(BridgeContract.URI_CONFIG, null, null, null, null)?.use { cursor ->
@@ -462,7 +460,6 @@ class MainActivity : ComponentActivity() {
                         autoIconEnabled = parsed.autoIcon
                         fromName = parsed.fromName
                         flipAutoInner = parsed.flipAutoInner
-                        watchNotifyUnlock = parsed.watchNotifyUnlock
                         apps = parsed.disabledApps
                     }
                 }
@@ -480,14 +477,13 @@ class MainActivity : ComponentActivity() {
         val autoIcon: Boolean,
         val fromName: String,
         val flipAutoInner: Boolean,
-        val watchNotifyUnlock: Boolean,
         val disabledApps: Set<String>
     )
 
     private fun parseConfig(json: String?): ParsedConfig {
         val defaults = ParsedConfig(
             IconStore.normalizeRegion(BridgeContract.DEFAULT_REGION),
-            true, false, true, "", false, false, emptySet()
+            true, false, true, "", false, emptySet()
         )
         if (json.isNullOrEmpty()) return defaults
         return try {
@@ -510,7 +506,6 @@ class MainActivity : ComponentActivity() {
                 root.optBoolean(BridgeContract.KEY_AUTO_ICON, true),
                 root.optString(BridgeContract.KEY_FROM_NAME, "").trim(),
                 root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false),
-                root.optBoolean(BridgeContract.KEY_WATCH_NOTIFY_UNLOCK, false),
                 disabled
             )
         } catch (_: Throwable) {
@@ -545,7 +540,6 @@ class MainActivity : ComponentActivity() {
             root.put(BridgeContract.KEY_AUTO_ICON, autoIconEnabled)
             root.put(BridgeContract.KEY_FROM_NAME, fromName)
             root.put(BridgeContract.KEY_FLIP_AUTO_INNER, flipAutoInner)
-            root.put(BridgeContract.KEY_WATCH_NOTIFY_UNLOCK, watchNotifyUnlock)
             val values = ContentValues()
             values.put(BridgeContract.COL_JSON, root.toString())
             contentResolver.update(BridgeContract.URI_CONFIG, values, null, null)
@@ -2903,22 +2897,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.width(12.dp))
                         SelectorChip("测试")
                     }
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingSwitchRow(
-                        title = "Apple Watch通知同步全量解锁",
-                        summary = "突破系统白名单，把本机所有应用通知（含超级岛）同步到Apple Watch",
-                        extra = "仅对Apple Watch生效\n开启后即使正在使用手机，通知也会推送到手表；需先在系统「小米互联」里开启Apple Watch通知同步",
-                        checked = watchNotifyUnlock,
-                        onCheckedChange = { checked ->
-                            watchNotifyUnlock = checked
-                            saveConfig()
-                            toast(
-                                if (checked) "已开启：Apple Watch通知全量同步"
-                                else "已关闭：Apple Watch通知全量同步"
-                            )
-                        }
-                    )
-                }
+                    }
             }
             Spacer(modifier = Modifier.height(12.dp))
             GlassCardBox(backdrop) {

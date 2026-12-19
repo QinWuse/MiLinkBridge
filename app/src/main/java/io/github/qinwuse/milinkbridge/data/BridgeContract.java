@@ -96,13 +96,6 @@ public final class BridgeContract {
     /** JSON key holding the experimental flip-phone auto inner-screen mirroring switch (default false). */
     public static final String KEY_FLIP_AUTO_INNER = "flipAutoInner";
 
-    /**
-     * JSON key for bypassing MiLink's Apple Watch notification whitelist so every
-     * valid notification (including 超级岛/focus notifications) is transferred to a
-     * nearby BLE Apple Watch, regardless of the 6-app/10-app lists and lock-screen gate.
-     */
-    public static final String KEY_WATCH_NOTIFY_UNLOCK = "watchNotifyUnlock";
-
     public static final String DEFAULT_REGION = "cn";
 
     public static final int MAX_HISTORY = 300;
