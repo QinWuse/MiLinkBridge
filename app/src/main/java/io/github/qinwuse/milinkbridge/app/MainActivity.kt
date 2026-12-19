@@ -1,5 +1,6 @@
 package io.github.qinwuse.milinkbridge.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.ContentResolver
 import android.content.ContentValues
@@ -7,10 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.database.Cursor
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -87,6 +92,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -105,6 +112,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import io.github.qinwuse.milinkbridge.BuildConfig
@@ -140,6 +149,7 @@ import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
+import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.ArrayList
@@ -201,6 +211,9 @@ class MainActivity : ComponentActivity() {
     private var themeMode by mutableStateOf(THEME_SYSTEM)
     private var dockShowLabels by mutableStateOf(true)
     private var lockPortrait by mutableStateOf(true)
+    private var statusNotifEnabled by mutableStateOf(false)
+    private var bgMode by mutableStateOf(BG_DEFAULT)
+    private var bgImageVersion by mutableIntStateOf(0)
     private var keepAliveMode by mutableStateOf(RootKeepAlive.MODE_OFF)
     private var pullingIcons by mutableStateOf(false)
     private var pullProgress by mutableStateOf(0)
@@ -238,6 +251,11 @@ class MainActivity : ComponentActivity() {
             if (uri != null) importCustomPack(uri)
         }
 
+    private val bgImageLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) saveBackgroundImage(uri)
+        }
+
     
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -245,6 +263,9 @@ class MainActivity : ComponentActivity() {
         themeMode = prefs().getString(KEY_THEME, THEME_SYSTEM) ?: THEME_SYSTEM
         dockShowLabels = prefs().getBoolean(KEY_DOCK_LABELS, true)
         lockPortrait = prefs().getBoolean(KEY_LOCK_PORTRAIT, true)
+        statusNotifEnabled = StatusNotificationService.isEnabled(this)
+        bgMode = prefs().getString(KEY_BG_MODE, BG_DEFAULT) ?: BG_DEFAULT
+        if (bgMode == BG_IMAGE && !backgroundImageFile().exists()) bgMode = BG_DEFAULT
         historyRetentionDays = prefs().getInt(
             BridgeContract.PREF_HISTORY_RETENTION_DAYS,
             BridgeContract.DEFAULT_HISTORY_RETENTION_DAYS
@@ -275,6 +296,7 @@ class MainActivity : ComponentActivity() {
         }
         // 守护脚本随配置重建，保证开关变化后立即生效。
         if (guardEnabled || guardWatch) LinkGuard.syncAsync(this)
+        if (statusNotifEnabled) StatusNotificationService.start(this)
         loadData()
         Log.i(TAG, "compose ui loaded theme=$themeMode prefsLightResource="
                 + resources.getColor(R.color.bg_page, null))
@@ -311,6 +333,44 @@ class MainActivity : ComponentActivity() {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun setStatusNotification(enabled: Boolean) {
+        statusNotifEnabled = enabled
+        StatusNotificationService.setEnabled(this, enabled)
+        if (!enabled) {
+            StatusNotificationService.stop(this)
+            toast("已关闭连接状态常驻通知")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+        } else {
+            toast("已开启连接状态常驻通知")
+        }
+        StatusNotificationService.start(this)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIFICATIONS && statusNotifEnabled) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                toast("已开启连接状态常驻通知")
+                StatusNotificationService.start(this)
+            } else {
+                statusNotifEnabled = false
+                StatusNotificationService.setEnabled(this, false)
+                StatusNotificationService.stop(this)
+                toast("未授予通知权限，已关闭连接状态常驻通知")
+            }
         }
     }
 
@@ -948,6 +1008,12 @@ class MainActivity : ComponentActivity() {
         else -> "关闭"
     }
 
+    private fun bgModeLabel(mode: String): String = when (mode) {
+        BG_SOLID -> "纯白 / 纯黑"
+        BG_IMAGE -> "自定义图片"
+        else -> "默认"
+    }
+
     private data class HistoryItem(
         val time: Long,
         val appId: String,
@@ -974,6 +1040,7 @@ class MainActivity : ComponentActivity() {
         GUARD_NOTIFY_IPHONE("iPhone 连接状态通知", ""),
         GUARD_NOTIFY_WATCH("Apple Watch 连接状态通知", ""),
         GUARD_INTERVAL("检测间隔", ""),
+        BACKGROUND("APP背景", "更改APP的背景样式"),
         EXPERIMENTAL("实验性功能", "不保证生效")
     }
 
@@ -1439,16 +1506,81 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun backgroundImageFile(): File = File(filesDir, BG_IMAGE_FILE)
+
+    private fun loadBackgroundImage(): ImageBitmap? {
+        val file = backgroundImageFile()
+        if (!file.exists()) return null
+        return try {
+            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun saveBackgroundImage(uri: Uri) {
+        try {
+            val source = ImageDecoder.createSource(contentResolver, uri)
+            val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width.coerceAtLeast(1)
+                val h = info.size.height.coerceAtLeast(1)
+                val scale = minOf(1f, 2400f / maxOf(w, h))
+                decoder.setTargetSize(
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1)
+                )
+            }
+            backgroundImageFile().outputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            bitmap.recycle()
+            prefs().edit().putString(KEY_BG_MODE, BG_IMAGE).apply()
+            bgImageVersion++
+            bgMode = BG_IMAGE
+            toast("已设置自定义背景图片")
+        } catch (_: Throwable) {
+            toast("设置背景图片失败，请换一张图片重试")
+        }
+    }
+
     @Composable
     private fun PageBackground(backdrop: LayerBackdrop) {
         val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
         val background = MiuixTheme.colorScheme.background
+        val image = remember(bgMode, bgImageVersion) {
+            if (bgMode == BG_IMAGE) loadBackgroundImage() else null
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(backdrop)
                 .drawBehind {
                     drawRect(background)
+                    if (bgMode == BG_IMAGE && image != null) {
+                        val iw = image.width.toFloat()
+                        val ih = image.height.toFloat()
+                        val scale = maxOf(size.width / iw, size.height / ih)
+                        val srcW = (size.width / scale).coerceAtMost(iw).coerceAtLeast(1f)
+                        val srcH = (size.height / scale).coerceAtMost(ih).coerceAtLeast(1f)
+                        drawImage(
+                            image = image,
+                            srcOffset = IntOffset(
+                                ((iw - srcW) / 2f).toInt().coerceAtLeast(0),
+                                ((ih - srcH) / 2f).toInt().coerceAtLeast(0)
+                            ),
+                            srcSize = IntSize(srcW.toInt(), srcH.toInt()),
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                            filterQuality = FilterQuality.Medium
+                        )
+                        drawRect(if (isDark) Color(0x4D000000) else Color(0x40FFFFFF))
+                        return@drawBehind
+                    }
+                    if (bgMode == BG_SOLID) {
+                        drawRect(if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF))
+                        return@drawBehind
+                    }
                     if (isDark) {
                         drawRect(
                             Brush.verticalGradient(
@@ -1865,29 +1997,12 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !updateChecking) { checkForUpdate() }
-                            .padding(horizontal = 18.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "检查更新",
-                                style = MiuixTheme.textStyles.headline2,
-                                color = MiuixTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "当前版本v${versionLabel()}，从GitHub获取最新版本",
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        SelectorChip(if (updateChecking) "检查中…" else "检查")
-                    }
+                    SettingSwitchRow(
+                        title = "连接状态常驻通知",
+                        summary = "在通知栏常驻显示iPhone与Apple Watch的连接状态，需要Root权限",
+                        checked = statusNotifEnabled,
+                        onCheckedChange = { checked -> setStatusNotification(checked) }
+                    )
                 }
             }
         }
@@ -1915,6 +2030,51 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     )
+                }
+            }
+        }
+        item(key = "card_about_links") {
+            GlassCardBox(backdrop) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !updateChecking) { checkForUpdate() }
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "检查更新",
+                                style = MiuixTheme.textStyles.headline2,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "当前版本v${versionLabel()}，从GitHub获取最新版本",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SelectorChip(if (updateChecking) "检查中…" else "检查")
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "GitHub",
+                        summary = "查看项目源码、提交问题与下载最新版本",
+                        value = null,
+                        onClick = { openExternalUrl(GITHUB_REPO_URL) }
+                    )
+                    if (COOLAPK_PROFILE_URL.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                        SettingsNavRow(
+                            title = "酷安主页",
+                            summary = "在酷安关注作者",
+                            value = null,
+                            onClick = { openExternalUrl(COOLAPK_PROFILE_URL) }
+                        )
+                    }
                 }
             }
         }
@@ -2566,6 +2726,18 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            Spacer(modifier = Modifier.height(12.dp))
+            GlassCardBox(backdrop) {
+                SettingsNavRow(
+                    title = "APP背景",
+                    summary = "更改APP的背景样式，支持默认、纯色或自定义图片",
+                    value = bgModeLabel(bgMode),
+                    onClick = {
+                        settingsSubPageReturn = SettingsSubPage.EXPERIMENTAL
+                        settingsSubPage = SettingsSubPage.BACKGROUND
+                    }
+                )
+            }
             return
         }
         val options: List<SubOption> = when (subPage) {
@@ -2678,6 +2850,34 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            SettingsSubPage.BACKGROUND -> listOf(
+                SubOption(
+                    title = "默认",
+                    summary = "使用默认渐变光晕背景",
+                    selected = bgMode == BG_DEFAULT,
+                    onClick = {
+                        bgMode = BG_DEFAULT
+                        prefs().edit().putString(KEY_BG_MODE, BG_DEFAULT).apply()
+                        toast("已切换背景：默认")
+                    }
+                ),
+                SubOption(
+                    title = "纯白 / 纯黑",
+                    summary = "浅色模式为纯白，深色模式为纯黑",
+                    selected = bgMode == BG_SOLID,
+                    onClick = {
+                        bgMode = BG_SOLID
+                        prefs().edit().putString(KEY_BG_MODE, BG_SOLID).apply()
+                        toast("已切换背景：纯白 / 纯黑")
+                    }
+                ),
+                SubOption(
+                    title = "自定义图片",
+                    summary = if (bgMode == BG_IMAGE) "当前使用自定义图片，点击可更换" else "从相册选择一张图片作为APP背景",
+                    selected = bgMode == BG_IMAGE,
+                    onClick = { bgImageLauncher.launch("image/*") }
+                )
+            )
         }
 
         GlassCardBox(backdrop) {
@@ -3446,6 +3646,15 @@ class MainActivity : ComponentActivity() {
         private const val KEY_THEME = "theme_mode"
         private const val KEY_DOCK_LABELS = "dock_show_labels"
         private const val KEY_LOCK_PORTRAIT = "lock_portrait"
+        private const val KEY_BG_MODE = "bg_mode"
+        private const val BG_DEFAULT = "default"
+        private const val BG_SOLID = "solid"
+        private const val BG_IMAGE = "image"
+        private const val BG_IMAGE_FILE = "bg_custom.jpg"
+        private const val GITHUB_REPO_URL = "https://github.com/QinWuse/MiLinkBridge"
+        // 填入酷安主页链接后即可在设置页底部显示入口，例如 https://www.coolapk.com/u/xxxxx
+        private const val COOLAPK_PROFILE_URL = ""
+        private const val REQ_POST_NOTIFICATIONS = 1001
         private const val THEME_SYSTEM = "system"
         private const val THEME_LIGHT = "light"
         private const val THEME_DARK = "dark"

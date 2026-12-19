@@ -13,5 +13,8 @@ public class BootReceiver extends BroadcastReceiver {
         if (RootKeepAlive.MODE_ROOT.equals(RootKeepAlive.getMode(context))) {
             RootKeepAlive.applyAsync(context, true, null);
         }
+        if (StatusNotificationService.isEnabled(context)) {
+            StatusNotificationService.start(context);
+        }
     }
 }

@@ -140,6 +140,38 @@ public final class LinkGuard {
         return out == null ? "" : out;
     }
 
+    /**
+     * 通过 root 读取当前连接状态，返回 [iPhone 已连接, Apple Watch 已连接]；
+     * 无 root 或读取失败时返回 null。
+     */
+    public static boolean[] queryConnectionState() {
+        String script = String.join("\n",
+                "F=/data/local/tmp/milinkbridge_conn.txt",
+                "dumpsys bluetooth_manager 2>/dev/null > \"$F\"",
+                "IC=$(grep -A3 'appName: com.milink.service' \"$F\" 2>/dev/null | grep -c 'Connection(connId')",
+                "WC=$(grep 'L2CAP_LE' \"$F\" 2>/dev/null | grep 'STATE_CONNECTED' | grep -vc '00:00:00:00:00:00')",
+                "rm -f \"$F\"",
+                "[ -z \"$IC\" ] && IC=0",
+                "[ -z \"$WC\" ] && WC=0",
+                "echo \"CONN $IC $WC\"");
+        String out = runSu(script);
+        if (out == null || "NO_SU".equals(out.trim())) return null;
+        for (String raw : out.split("\n")) {
+            String line = raw.trim();
+            if (!line.startsWith("CONN ")) continue;
+            String[] parts = line.split("\\s+");
+            if (parts.length < 3) continue;
+            try {
+                return new boolean[]{
+                        Integer.parseInt(parts[1]) > 0,
+                        Integer.parseInt(parts[2]) > 0
+                };
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
+    }
+
     private static File writeScript(Context app) throws IOException {
         File file = new File(app.getFilesDir(), SCRIPT_FILE);
         try (FileOutputStream fos = new FileOutputStream(file)) {
