@@ -2237,11 +2237,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "当前版本v${versionLabel()}\n从${when (updateSource) {
-                                    1 -> "镜像仓库"
-                                    2 -> "国内镜像"
-                                    else -> "GitHub"
-                                }}获取最新版本",
+                                text = "当前版本v${versionLabel()}",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                             )
@@ -2271,7 +2267,7 @@ class MainActivity : ComponentActivity() {
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                         SettingsNavRow(
                             title = "酷安主页",
-                            summary = "模块作者：倾城渐无色",
+                            summary = "模块作者：酷安@倾城渐无色",
                             value = null,
                             onClick = { openExternalUrl(COOLAPK_PROFILE_URL) }
                         )
