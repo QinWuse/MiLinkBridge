@@ -175,6 +175,25 @@ class MainActivity : ComponentActivity() {
     private val iconIo = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "MB-IconPull").apply { isDaemon = true }
     }
+    private val watchIo = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "MB-WatchStatus").apply { isDaemon = true }
+    }
+    private val watchPollRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            watchIo.execute {
+                val state = LinkGuard.queryConnectionState()
+                val name = LinkGuard.queryWatchName()
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    watchConnected = state != null && state.size > 1 && state[1]
+                    watchDisplayName = name ?: "Apple Watch"
+                    updateStatus()
+                }
+            }
+            mainHandler.postDelayed(this, 15_000L)
+        }
+    }
 
     // ------------------------------------------------------------ ui state
 
@@ -205,6 +224,9 @@ class MainActivity : ComponentActivity() {
     private var heroLine2 by mutableStateOf("")
     private var heroLine3 by mutableStateOf("")
     private var heroLine4 by mutableStateOf("")
+    private var heroLine5 by mutableStateOf("")
+    private var watchConnected by mutableStateOf(false)
+    private var watchDisplayName by mutableStateOf("Apple Watch")
     private var statusLevel by mutableStateOf(StatusLevel.ERROR)
     private var iphoneLevel by mutableStateOf(StatusLevel.ERROR)
     private var statusDetailFull by mutableStateOf("")
@@ -307,10 +329,13 @@ class MainActivity : ComponentActivity() {
         contentResolver.registerContentObserver(BridgeContract.URI_HISTORY, true, historyObserver)
         updateCustomPackCount()
         loadData()
+        mainHandler.removeCallbacks(watchPollRunnable)
+        mainHandler.post(watchPollRunnable)
     }
 
     override fun onPause() {
         super.onPause()
+        mainHandler.removeCallbacks(watchPollRunnable)
         try {
             contentResolver.unregisterContentObserver(historyObserver)
         } catch (_: Throwable) {
@@ -321,6 +346,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
         iconIo.shutdownNow()
+        watchIo.shutdownNow()
     }
 
     // ------------------------------------------------------------ helpers
@@ -488,7 +514,7 @@ class MainActivity : ComponentActivity() {
                 .setPackage("com.milink.service")
                 .putExtra("app_id", packageName)
                 .putExtra("title", "测试消息")
-                .putExtra("message", "这是一条模拟的iPhone通知，用来预览通知样式和标题竖线后的设备名称。")
+                .putExtra("message", "这是一条模拟的iPhone通知，用来预览通知样式和标题竖线后的设备名称")
                 .putExtra("device_name", "iPhone 17 Pro Max")
             sendBroadcast(intent)
             toast("已发送模拟iPhone通知，请留意通知栏")
@@ -605,12 +631,14 @@ class MainActivity : ComponentActivity() {
         var line3: String
         val modelText = if (!lastDevice.isNullOrEmpty()) lastDevice else "未连接"
         var line4 = modelText
+        val watchLabel = if (watchDisplayName.isBlank()) "Apple Watch" else watchDisplayName
+        val line5 = "$watchLabel · ${if (watchConnected) "正在同步通知" else "未连接"}"
         val moduleActive = installed && heartbeat >= 0
                 && now - heartbeat <= BridgeContract.HEARTBEAT_FRESH_MS
 
         if (!installed) {
             title = "未检测到小米互联服务"
-            detail = "本机未安装「小米互联服务」，无法同步通知。该模块仅适用于小米 / 红米HyperOS设备。"
+            detail = "本机未安装「小米互联服务」，无法同步通知\n该模块仅适用于小米 / 红米HyperOS设备"
             line1 = "模块未激活"
             line2 = "未检测到小米互联服务"
             line3 = "更新时间：—"
@@ -618,14 +646,14 @@ class MainActivity : ComponentActivity() {
             iphoneLevel = StatusLevel.ERROR
         } else if (!moduleActive) {
             title = "模块未激活"
-            detail = "请在LSPosed中启用MiLink Bridge、勾选「小米互联服务」作用域，然后重启互联服务或手机。"
+            detail = "请在LSPosed中启用MiLink Bridge、勾选「小米互联服务」作用域，然后重启互联服务或手机"
             line1 = "模块未激活"
             line2 = "请在LSPosed中启用并勾选作用域"
             line3 = "更新时间：—"
             statusLevel = StatusLevel.ERROR
             iphoneLevel = StatusLevel.ERROR
         } else {
-            // 模块已激活：顶部模块灯保持绿色。
+            // 模块已激活：顶部模块灯保持绿色
             statusLevel = StatusLevel.OK
             line1 = "模块运行中"
             if (!lastDevice.isNullOrEmpty()) {
@@ -639,7 +667,7 @@ class MainActivity : ComponentActivity() {
                 iphoneLevel = StatusLevel.OK
             } else {
                 title = "模块已激活 · iPhone未连接"
-                detail = "模块运行中，但尚未连接过iPhone。请确认两台手机靠近、蓝牙已开启，并完成配对。"
+                detail = "模块运行中，但尚未连接过iPhone\n请确认两台手机靠近、蓝牙已开启，并完成配对"
                 line2 = ""
                 line3 = "更新时间：暂无"
                 line4 = "iPhone未连接"
@@ -658,6 +686,7 @@ class MainActivity : ComponentActivity() {
         heroLine2 = line2
         heroLine3 = line3
         heroLine4 = line4
+        heroLine5 = line5
         statusDetailFull = "$title\n\n$detail"
     }
 
@@ -1037,8 +1066,8 @@ class MainActivity : ComponentActivity() {
         THEME("外观模式", "跟随系统、浅色或深色外观"),
         REGION("App Store地区", "选择拉取官方图标使用的App Store地区"),
         KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式"),
-        GUARD_NOTIFY_IPHONE("iPhone 连接状态通知", ""),
-        GUARD_NOTIFY_WATCH("Apple Watch 连接状态通知", ""),
+        GUARD_NOTIFY_IPHONE("iPhone 连接状态改变通知", ""),
+        GUARD_NOTIFY_WATCH("Apple Watch 连接状态改变通知", ""),
         GUARD_INTERVAL("检测间隔", ""),
         BACKGROUND("APP背景", "更改APP的背景样式"),
         EXPERIMENTAL("实验性功能", "不保证生效")
@@ -1722,6 +1751,17 @@ class MainActivity : ComponentActivity() {
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (heroLine5.isNotEmpty()) {
+                                Spacer(Modifier.height(1.dp))
+                                Text(
+                                    text = heroLine5,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = secondary.copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(start = 16.dp),
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                 }
                 Spacer(Modifier.height(18.dp))
@@ -1804,16 +1844,14 @@ class MainActivity : ComponentActivity() {
                         Text(
                             text = "按iOS包名从App Store下载官方图标并保存在本机",
                             style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                         )
                     }
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingSwitchRow(
                         title = "自动拉取图标",
                         summary = "有新应用时自动补全图标\n已有图标不会重复下载",
+                        extra = "受 iOS 系统限制，第一次推送通知时无法显示图标，打开后将在第二次通知时显示应用图标",
                         checked = autoIconEnabled,
                         onCheckedChange = { checked ->
                             autoIconEnabled = checked
@@ -1855,7 +1893,7 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "导入ZIP图标包，图片文件名即iOS包名\n（如com.tencent.xin.png）\n支持PNG/JPG/WEBP。自定义图标优先使用",
+                        text = "导入ZIP图标包，图片文件名即iOS包名\n（如com.tencent.xin.png）\n支持PNG/JPG/WEBP，自定义图标优先使用",
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                     )
@@ -2019,7 +2057,7 @@ class MainActivity : ComponentActivity() {
                     SettingSwitchRow(
                         title = "调试模式",
                         summary = "重连后重新显示iPhone当前全部通知，并跳过去重；日常使用建议关闭",
-                        extra = "仅用于排查通知问题。",
+                        extra = "仅用于排查通知问题",
                         checked = debugRepush,
                         onCheckedChange = { checked ->
                             debugRepush = checked
@@ -2051,7 +2089,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "当前版本v${versionLabel()}，从GitHub获取最新版本",
+                                text = "当前版本v${versionLabel()}，\n从GitHub获取最新版本",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                             )
@@ -2139,7 +2177,7 @@ class MainActivity : ComponentActivity() {
         }
         item(key = "apps_footnote") {
             Text(
-                text = "关闭开关后，该应用后续来自iPhone的通知不会显示在小米通知栏，历史记录仍会保留并标记为「已拦截」。",
+                text = "关闭开关后，该应用后续来自iPhone的通知不会显示在小米通知栏，历史记录仍会保留并标记为「已拦截」",
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.52f),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -2605,7 +2643,7 @@ class MainActivity : ComponentActivity() {
                     SettingSwitchRow(
                         title = "重启互联服务",
                         summary = "恢复时结束并重新拉起小米互联服务",
-                        extra = "先尝试唤醒服务，连续失败后才执行；执行时会短暂中断当前同步。",
+                        extra = "先尝试唤醒服务，连续失败后才执行；执行时会短暂中断当前同步",
                         checked = guardRestart,
                         enabled = guardEnabled || guardWatch,
                         onCheckedChange = { checked ->
@@ -2640,7 +2678,7 @@ class MainActivity : ComponentActivity() {
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
-                        title = "iPhone 连接状态通知",
+                        title = "iPhone 连接状态改变通知",
                         summary = null,
                         value = notifyModeLabel(guardNotifyModeIphone),
                         enabled = guardEnabled,
@@ -2681,7 +2719,7 @@ class MainActivity : ComponentActivity() {
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
-                        title = "Apple Watch 连接状态通知",
+                        title = "Apple Watch 连接状态改变通知",
                         summary = null,
                         value = notifyModeLabel(guardNotifyModeWatch),
                         enabled = guardWatch,
@@ -2694,7 +2732,7 @@ class MainActivity : ComponentActivity() {
                     SettingSwitchRow(
                         title = "Apple Watch 通知同步全量解锁",
                         summary = "突破系统白名单，把本机所有应用通知（含超级岛）同步到 Apple Watch",
-                        extra = "仅对 Apple Watch 生效。开启后即使正在使用手机，通知也会推送到手表；需先在系统「小米互联」里开启 Apple Watch 通知同步。",
+                        extra = "仅对 Apple Watch 生效\n开启后即使正在使用手机，通知也会推送到手表；需先在系统「小米互联」里开启 Apple Watch 通知同步",
                         checked = watchNotifyUnlock,
                         onCheckedChange = { checked ->
                             watchNotifyUnlock = checked
@@ -2713,7 +2751,7 @@ class MainActivity : ComponentActivity() {
                     SettingSwitchRow(
                         title = "Mix Flip系列折叠时自动互通内屏桌面",
                         summary = "和iPhone互通桌面时，合盖后自动切到内屏桌面继续显示，展开或断开后恢复",
-                        extra = "仅限Mix Flip系列可用，普通设备及Fold请谨慎开启。需在LSPosed中为模块勾选「妙享桌面」作用域。",
+                        extra = "仅限Mix Flip系列可用，普通设备及Fold请谨慎开启\n需在LSPosed中为模块勾选「妙享桌面」作用域",
                         checked = flipAutoInner,
                         onCheckedChange = { checked ->
                             flipAutoInner = checked
@@ -2813,7 +2851,7 @@ class MainActivity : ComponentActivity() {
                             guardNotifyModeIphone = mode
                             LinkGuard.setNotifyModeIphone(context, mode)
                             LinkGuard.syncAsync(context)
-                            toast("iPhone 连接状态通知：${labels[mode]}")
+                            toast("iPhone 连接状态改变通知：${labels[mode]}")
                         }
                     )
                 }
@@ -2829,7 +2867,7 @@ class MainActivity : ComponentActivity() {
                             guardNotifyModeWatch = mode
                             LinkGuard.setNotifyModeWatch(context, mode)
                             LinkGuard.syncAsync(context)
-                            toast("Apple Watch 连接状态通知：${labels[mode]}")
+                            toast("Apple Watch 连接状态改变通知：${labels[mode]}")
                         }
                     )
                 }
@@ -3129,7 +3167,7 @@ class MainActivity : ComponentActivity() {
                         + "2. 打开「MiLink Bridge」的应用信息，同样设为「无限制」并允许自启动\n"
                         + "3. 电池优化里把这两个应用设为「不优化」\n"
                         + "4. 在最近任务里给它们加锁，避免被一键清理\n\n"
-                        + "不同系统版本的菜单名称可能略有差异，也可以点下方按钮直接打开对应的应用信息页。",
+                        + "不同系统版本的菜单名称可能略有差异，也可以点下方按钮直接打开对应的应用信息页",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -3192,7 +3230,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.ClearCustomPack -> GlassDialog(
                 title = "清除自定义图标包",
-                summary = "将删除已导入的 ${customPackCount}个自定义图标，恢复使用已安装应用图标、缓存与在线图标。",
+                summary = "将删除已导入的 ${customPackCount}个自定义图标，恢复使用已安装应用图标、缓存与在线图标",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -3207,7 +3245,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.ClearHistory -> GlassDialog(
                 title = "清空通知历史？",
-                summary = "将删除全部已记录的iPhone通知，应用开关不受影响。",
+                summary = "将删除全部已记录的iPhone通知，应用开关不受影响",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -3226,7 +3264,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.HistoryTime -> GlassDialog(
                 title = "筛选时间范围",
-                summary = "只显示所选时间范围内收到的通知记录，最长可筛选近 15 天。",
+                summary = "只显示所选时间范围内收到的通知记录，最长可筛选近 15 天",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -3309,7 +3347,7 @@ class MainActivity : ComponentActivity() {
                 val onSurface = MiuixTheme.colorScheme.onSurface
                 GlassDialog(
                     title = "自定义时间范围",
-                    summary = "填写数字并选择单位，最长可筛选 15 天（360 小时 / 21600 分钟）。",
+                    summary = "填写数字并选择单位，最长可筛选 15 天（360 小时 / 21600 分钟）",
                     show = true,
                     backdrop = backdrop,
                     onDismissRequest = { dialog = DialogState.HistoryTime }
@@ -3398,7 +3436,7 @@ class MainActivity : ComponentActivity() {
                 val onSurface = MiuixTheme.colorScheme.onSurface
                 GlassDialog(
                     title = "本地保存通知记录",
-                    summary = "填写保存天数（1–30 天），也可以改为永久保存；超出期限的记录会自动清理。",
+                    summary = "填写保存天数（1–30 天），也可以改为永久保存；超出期限的记录会自动清理",
                     show = true,
                     backdrop = backdrop,
                     onDismissRequest = { dialog = null }
@@ -3509,7 +3547,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.FromName -> GlassDialog(
                 title = "通知标题中的设备名称",
-                summary = "修改后，新收到的iPhone通知标题竖线后的设备名称会改用这里的名称；留空则使用设备真实名称。",
+                summary = "修改后，新收到的iPhone通知标题竖线后的设备名称会改用这里的名称；留空则使用设备真实名称",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -3653,7 +3691,7 @@ class MainActivity : ComponentActivity() {
         private const val BG_IMAGE_FILE = "bg_custom.jpg"
         private const val GITHUB_REPO_URL = "https://github.com/QinWuse/MiLinkBridge"
         // 填入酷安主页链接后即可在设置页底部显示入口，例如 https://www.coolapk.com/u/xxxxx
-        private const val COOLAPK_PROFILE_URL = ""
+        private const val COOLAPK_PROFILE_URL = "https://www.coolapk.com/u/3005970"
         private const val REQ_POST_NOTIFICATIONS = 1001
         private const val THEME_SYSTEM = "system"
         private const val THEME_LIGHT = "light"

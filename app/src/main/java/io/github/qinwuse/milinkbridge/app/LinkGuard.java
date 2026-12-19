@@ -146,7 +146,7 @@ public final class LinkGuard {
      */
     public static boolean[] queryConnectionState() {
         String script = String.join("\n",
-                "F=/data/local/tmp/milinkbridge_conn.txt",
+                "F=/data/local/tmp/milinkbridge_conn_$$.txt",
                 "dumpsys bluetooth_manager 2>/dev/null > \"$F\"",
                 "IC=$(grep -A3 'appName: com.milink.service' \"$F\" 2>/dev/null | grep -c 'Connection(connId')",
                 "WC=$(grep 'L2CAP_LE' \"$F\" 2>/dev/null | grep 'STATE_CONNECTED' | grep -vc '00:00:00:00:00:00')",
@@ -170,6 +170,30 @@ public final class LinkGuard {
             }
         }
         return null;
+    }
+
+    /**
+     * 尝试读取 Apple Watch 的设备名称（例如用户自定义的名称）；系统蓝牙信息通常只暴露名称
+     * “Apple Watch”，不包含 Series/Ultra/SE 这类具体型号。无 root 或未找到时返回 null。
+     */
+    public static String queryWatchName() {
+        String out = runSu("grep '^Name = ' /data/misc/bluedroid/bt_remote_dev_info.conf 2>/dev/null");
+        if (out == null || "NO_SU".equals(out.trim())) return null;
+        String found = null;
+        for (String raw : out.split("\n")) {
+            String line = raw.trim();
+            if (!line.startsWith("Name = ")) continue;
+            String name = line.substring(7).trim();
+            if (name.isEmpty()) continue;
+            String lower = name.toLowerCase();
+            if (!lower.contains("watch")) continue;
+            if (lower.contains("huawei") || lower.contains("xiaomi") || lower.contains("redmi")
+                    || lower.contains("oppo") || lower.contains("oneplus") || lower.contains("ticwatch")) {
+                continue;
+            }
+            if (found == null || lower.contains("apple")) found = name;
+        }
+        return found;
     }
 
     private static File writeScript(Context app) throws IOException {

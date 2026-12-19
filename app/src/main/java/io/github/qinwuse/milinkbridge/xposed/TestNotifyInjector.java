@@ -68,7 +68,7 @@ final class TestNotifyInjector {
                 String appId = value(intent.getStringExtra("app_id"), "io.github.qinwuse.milinkbridge");
                 String title = value(intent.getStringExtra("title"), "测试消息");
                 String message = value(intent.getStringExtra("message"),
-                        "这是一条模拟的iPhone通知，用来预览通知样式和标题竖线后的设备名称。");
+                        "这是一条模拟的iPhone通知，用来预览通知样式和标题竖线后的设备名称");
                 String device = value(intent.getStringExtra("device_name"), "iPhone 17 Pro Max");
                 try {
                     present(ctx.getApplicationContext(), classLoader, appId, title, message, device);
