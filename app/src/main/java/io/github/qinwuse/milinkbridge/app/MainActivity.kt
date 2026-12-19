@@ -955,7 +955,7 @@ class MainActivity : ComponentActivity() {
     private fun checkForUpdate() {
         if (updateChecking) return
         updateChecking = true
-        UpdateChecker.checkAsync(BuildConfig.VERSION_NAME, updateSource == 1) { info, error ->
+        UpdateChecker.checkAsync(BuildConfig.VERSION_NAME, updateSource) { info, error ->
             mainHandler.post {
                 updateChecking = false
                 if (isFinishing || isDestroyed) return@post
@@ -967,7 +967,7 @@ class MainActivity : ComponentActivity() {
                 Log.i(TAG, "update check ok: latest=${info.tagName} current=${BuildConfig.VERSION_NAME} newer=${info.newer}")
                 if (!info.newer) {
                     toast(
-                        "当前版本：v${versionLabel()}\n最新版本：${info.tagName}\n已是最新版本",
+                        "当前v${versionLabel()} · 最新${info.tagName}",
                         long = true
                     )
                     return@post
@@ -2095,7 +2095,11 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "当前版本v${versionLabel()}\n从${if (updateSource == 1) "镜像仓库" else "GitHub"}获取最新版本",
+                                text = "当前版本v${versionLabel()}\n从${when (updateSource) {
+                                    1 -> "镜像仓库"
+                                    2 -> "国内镜像"
+                                    else -> "GitHub"
+                                }}获取最新版本",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
                             )
@@ -2113,15 +2117,19 @@ class MainActivity : ComponentActivity() {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
                         title = "检查更新来源",
-                        summary = "主站不稳定时可切换镜像",
-                        value = if (updateSource == 1) "镜像仓库" else "GitHub 主站",
+                        summary = null,
+                        value = when (updateSource) {
+                            1 -> "镜像仓库"
+                            2 -> "国内镜像"
+                            else -> "GitHub 主站"
+                        },
                         onClick = { settingsSubPage = SettingsSubPage.UPDATE_SOURCE }
                     )
                     if (COOLAPK_PROFILE_URL.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                         SettingsNavRow(
                             title = "酷安主页",
-                            summary = "在酷安关注作者",
+                            summary = "作者：倾城渐无色",
                             value = null,
                             onClick = { openExternalUrl(COOLAPK_PROFILE_URL) }
                         )
@@ -2960,22 +2968,32 @@ class MainActivity : ComponentActivity() {
             SettingsSubPage.UPDATE_SOURCE -> listOf(
                 SubOption(
                     title = "GitHub 主站",
-                    summary = "从 GitHub 原仓库获取最新版本",
-                    selected = updateSource == 0,
+                    summary = "直接从 GitHub 原仓库获取最新版本",
+                    selected = updateSource == UpdateChecker.SOURCE_MAIN,
                     onClick = {
-                        updateSource = 0
-                        prefs().edit().putInt(KEY_UPDATE_SOURCE, 0).apply()
+                        updateSource = UpdateChecker.SOURCE_MAIN
+                        prefs().edit().putInt(KEY_UPDATE_SOURCE, updateSource).apply()
                         toast("检查更新来源：GitHub 主站")
                     }
                 ),
                 SubOption(
                     title = "镜像仓库",
                     summary = "从 LSPosed 镜像仓库获取最新版本",
-                    selected = updateSource == 1,
+                    selected = updateSource == UpdateChecker.SOURCE_LSP,
                     onClick = {
-                        updateSource = 1
-                        prefs().edit().putInt(KEY_UPDATE_SOURCE, 1).apply()
+                        updateSource = UpdateChecker.SOURCE_LSP
+                        prefs().edit().putInt(KEY_UPDATE_SOURCE, updateSource).apply()
                         toast("检查更新来源：镜像仓库")
+                    }
+                ),
+                SubOption(
+                    title = "国内镜像",
+                    summary = "通过 gh-proxy 加速访问 GitHub",
+                    selected = updateSource == UpdateChecker.SOURCE_CN,
+                    onClick = {
+                        updateSource = UpdateChecker.SOURCE_CN
+                        prefs().edit().putInt(KEY_UPDATE_SOURCE, updateSource).apply()
+                        toast("检查更新来源：国内镜像")
                     }
                 )
             )

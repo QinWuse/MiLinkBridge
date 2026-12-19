@@ -19,6 +19,10 @@ import java.util.concurrent.Executors;
  */
 final class UpdateChecker {
     private static final String TAG = "MiLinkBridgeUI";
+    static final int SOURCE_MAIN = 0;
+    static final int SOURCE_LSP = 1;
+    static final int SOURCE_CN = 2;
+
     private static final String LATEST_API =
             "https://api.github.com/repos/QinWuse/MiLinkBridge/releases/latest";
     private static final String MIRROR_API =
@@ -27,6 +31,8 @@ final class UpdateChecker {
             "https://github.com/QinWuse/MiLinkBridge/releases/latest";
     private static final String MIRROR_RELEASES_PAGE =
             "https://github.com/Xposed-Modules-Repo/io.github.qinwuse.milinkbridge/releases/latest";
+    private static final String CN_PROXY_MAIN = "https://gh-proxy.com/";
+    private static final String CN_PROXY_BACKUP = "https://gh-proxy.org/";
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "MB-UpdateCheck");
@@ -64,10 +70,10 @@ final class UpdateChecker {
      * Fetches the latest release in the background. {@code currentVersion} is
      * the installed BuildConfig.VERSION_NAME (e.g. "0.12.0").
      */
-    static void checkAsync(String currentVersion, boolean mirror, Callback callback) {
+    static void checkAsync(String currentVersion, int source, Callback callback) {
         IO.execute(() -> {
             try {
-                ReleaseInfo info = fetchLatest(currentVersion, mirror);
+                ReleaseInfo info = fetchLatest(currentVersion, source);
                 callback.onResult(info, null);
             } catch (Throwable error) {
                 Log.w(TAG, "update check failed: " + error);
@@ -76,53 +82,93 @@ final class UpdateChecker {
         });
     }
 
-    private static ReleaseInfo fetchLatest(String currentVersion, boolean mirror) throws Exception {
+    private static ReleaseInfo fetchLatest(String currentVersion, int source) throws Exception {
+        String[] apis;
+        if (source == SOURCE_LSP) {
+            apis = new String[]{MIRROR_API};
+        } else if (source == SOURCE_CN) {
+            apis = new String[]{
+                    CN_PROXY_MAIN + LATEST_API,
+                    CN_PROXY_BACKUP + LATEST_API
+            };
+        } else {
+            apis = new String[]{LATEST_API};
+        }
+
+        Exception lastError = null;
+        for (String api : apis) {
+            try {
+                String proxyPrefix = source == SOURCE_CN
+                        ? api.substring(0, api.length() - LATEST_API.length())
+                        : null;
+                return parseRelease(fetchJson(api, currentVersion), currentVersion, source, proxyPrefix);
+            } catch (Exception error) {
+                lastError = error;
+                Log.w(TAG, "update check endpoint failed: " + api + " " + error);
+            }
+        }
+        throw lastError != null ? lastError : new IllegalStateException("没有可用的更新源");
+    }
+
+    private static String fetchJson(String api, String currentVersion) throws Exception {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(mirror ? MIRROR_API : LATEST_API).openConnection();
+            connection = (HttpURLConnection) new URL(api).openConnection();
             connection.setConnectTimeout(8000);
             connection.setReadTimeout(10000);
             connection.setRequestProperty("User-Agent", "MiLinkBridge/" + currentVersion);
             connection.setRequestProperty("Accept", "application/vnd.github+json");
             int code = connection.getResponseCode();
             if (code < 200 || code >= 300) {
-                throw new IllegalStateException("GitHub API HTTP " + code);
+                throw new IllegalStateException("更新接口 HTTP " + code);
             }
-            String json;
             try (InputStream in = connection.getInputStream();
                  BufferedReader reader = new BufferedReader(
                          new InputStreamReader(in, StandardCharsets.UTF_8))) {
                 StringBuilder sb = new StringBuilder();
                 String line;
                 while ((line = reader.readLine()) != null) sb.append(line).append('\n');
-                json = sb.toString();
+                return sb.toString();
             }
-            JSONObject root = new JSONObject(json);
-            String rawTag = root.optString("tag_name", "").trim();
-            if (rawTag.isEmpty()) rawTag = root.optString("name", "").trim();
-            String displayTag = displayTag(rawTag, mirror);
-            String title = root.optString("name", displayTag);
-            String body = root.optString("body", "");
-            String htmlUrl = root.optString("html_url",
-                    mirror ? MIRROR_RELEASES_PAGE : RELEASES_PAGE);
-            String apkUrl = "";
-            JSONArray assets = root.optJSONArray("assets");
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.optJSONObject(i);
-                    if (asset == null) continue;
-                    String name = asset.optString("name", "");
-                    if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
-                        apkUrl = asset.optString("browser_download_url", "");
-                        if (!apkUrl.isEmpty()) break;
-                    }
-                }
-            }
-            boolean newer = compareVersions(normalize(rawTag), normalize(currentVersion)) > 0;
-            return new ReleaseInfo(displayTag, title, body, htmlUrl, apkUrl, newer);
         } finally {
             if (connection != null) connection.disconnect();
         }
+    }
+
+    private static ReleaseInfo parseRelease(String json, String currentVersion,
+                                            int source, String proxyPrefix) throws Exception {
+        JSONObject root = new JSONObject(json);
+        String rawTag = root.optString("tag_name", "").trim();
+        if (rawTag.isEmpty()) rawTag = root.optString("name", "").trim();
+        String displayTag = displayTag(rawTag, source == SOURCE_LSP);
+        String title = root.optString("name", displayTag);
+        String body = root.optString("body", "");
+        String fallbackPage = source == SOURCE_LSP ? MIRROR_RELEASES_PAGE : RELEASES_PAGE;
+        String htmlUrl = root.optString("html_url", fallbackPage);
+        String apkUrl = "";
+        JSONArray assets = root.optJSONArray("assets");
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject asset = assets.optJSONObject(i);
+                if (asset == null) continue;
+                String name = asset.optString("name", "");
+                if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
+                    apkUrl = asset.optString("browser_download_url", "");
+                    if (!apkUrl.isEmpty()) break;
+                }
+            }
+        }
+        if (source == SOURCE_CN && proxyPrefix != null) {
+            htmlUrl = proxyUrl(proxyPrefix, htmlUrl);
+            if (!apkUrl.isEmpty()) apkUrl = proxyUrl(proxyPrefix, apkUrl);
+        }
+        boolean newer = compareVersions(normalize(rawTag), normalize(currentVersion)) > 0;
+        return new ReleaseInfo(displayTag, title, body, htmlUrl, apkUrl, newer);
+    }
+
+    private static String proxyUrl(String prefix, String url) {
+        if (url == null || url.isEmpty()) return url;
+        return url.startsWith(prefix) ? url : prefix + url;
     }
 
     private static String displayTag(String raw, boolean mirror) {
