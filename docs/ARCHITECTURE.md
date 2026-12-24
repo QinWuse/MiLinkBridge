@@ -96,9 +96,19 @@ NotifTransListenerService.onNotificationPosted(sbn)
 
 ## 4. 界面
 
-管理界面采用 Jetpack Compose + Miuix（`top.yukonga.miuix.kmp`）重建，目标为 HyperOS 4 风格与 `miuix-glass` OS4 玻璃材质：`GlassTopAppBar` 顶栏（外观 / 更新 / 刷新）、`glassPanel` 玻璃状态卡（设备名与今日同步 / 记录应用 / 已拦截统计）、`GlassSegmentedTabRow` 玻璃分段标签（应用开关 / 通知历史）、Miuix `Card` 圆角卡片列表与 `Switch` 胶囊开关，弹窗使用 `OverlayDialog`；页面底部以径向渐变作为 `layerBackdrop` 采样源。所有开关、历史与状态仍通过 `data` 包的本地 ContentProvider 读写。应用行与历史行复用 `icon` 包下的图标解析逻辑：已安装应用取本地图标，未安装应用取 App Store 缓存图标或文字徽标。
+管理界面采用 Jetpack Compose + Miuix（`top.yukonga.miuix.kmp`）重建，目标为 HyperOS 4 风格与 `miuix-glass` OS4 玻璃材质：`GlassTopAppBar` 顶栏、柔光玻璃状态卡、四个标签的悬浮 Dock（模块设置 / 手表连接 / 应用开关 / 通知历史）、Miuix `Card` 圆角卡片列表与 `Switch` 胶囊开关，弹窗使用 `OverlayDialog`；页面底部以径向渐变作为 `layerBackdrop` 采样源。所有开关、历史与状态仍通过 `data` 包的本地 ContentProvider 读写。应用行与历史行复用 `icon` 包下的图标解析逻辑：已安装应用取本地图标，未安装应用取 App Store 缓存图标或文字徽标。
 
-## 5. 稳定性约定
+## 5. 扩展作用域
+
+除 `com.milink.service` 与 `com.xiaomi.mirror` 外，v1.1.0 起按功能拆分以下 LSPosed 作用域：
+
+- `com.android.bluetooth`（`HfpClientHooks`）：启用 HFP Client（Hands-Free）角色连接 iPhone，处理 iPhone 来电亮屏、通话音频切到小米，并驱动 Root 侧 `HfpRelayMain` / `CallRecorderMain` 完成通话录音。
+- `com.android.contacts`（`DialerHooks`）：在拨号页左上角注入当前拨号线路按钮与澎湃OS风格选择弹窗，动态列出本机 SIM 卡与 iPhone 线路。
+- `com.android.mms`（`MessagingHooks`）：在「信息」会话列表注入「来自iPhone的消息」入口，与「通知类消息」并列，打开模块的 `IphoneSmsActivity` 完整短信列表。
+
+各作用域独立装载、独立异常处理，未勾选对应作用域时仅功能不生效，不影响核心通知同步。
+
+## 6. 稳定性约定
 
 - 所有 Hook 在装载时单独 try/catch，失败仅记录 `[hook-fail]` 并保持系统原逻辑；
 - 拦截器内部异常一律回退到 `chain.proceed()`，不向系统服务抛出；

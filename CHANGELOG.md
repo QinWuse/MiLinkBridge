@@ -2,6 +2,32 @@
 
 所有重要变更记录在此文件。版本格式遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- iPhone 通话接力：小米手机作为蓝牙免提设备（HFP Client）连接 iPhone，iPhone 来电时亮屏并显示通话界面，支持将通话音频切到小米手机接听（作用域新增 `com.android.bluetooth`）
+- 拨号线路选择：系统拨号页左上角新增当前拨号线路按钮与澎湃OS风格选择弹窗，可显示并切换本机 SIM 卡或 iPhone 拨出；插有两张 SIM 卡时 iPhone 作为额外线路动态加入，不占用卡槽（作用域新增 `com.android.contacts`）
+- iPhone 通话自动录音（需 Root）：经 iPhone 线路通话并切到小米音频后自动录音，挂断后保存到「音乐/MiLinkBridge通话录音」
+- iPhone 短信同步（需 Root）：iPhone 短信写入系统「信息」收件箱；「信息」列表新增带苹果图标的「来自iPhone的消息」入口，与「通知类消息」并列，并提供完整 iPhone 短信列表页面（作用域新增 `com.android.mms`）
+- Apple Watch 独立页面：底部 Dock 新增「手表连接」栏，Apple Watch 相关功能集中管理，并增加总开关；关闭后状态卡片、通知栏与相关选项不再显示 Apple Watch
+- Apple Watch 卡片使用小米互联服务内置 Series / SE / Ultra 图标，显示当前手表完整型号、尺寸、连接状态，支持设备名称与测试通知
+- 「应用开关」与「通知历史」顶部新增 iPhone 同步卡片，使用小米互联服务内置 iPhone 图标，显示同步状态、当前 iPhone 型号与三项统计
+- 模块设置分组为「通知与设备」「连接与保活」「通话与短信」「外观与图标」四组；「折叠屏桌面」单独成卡；「手动拉取图标」直接接在「外观与图标」下方
+- 需要 Root 的开关在无 Root 权限时置灰，点击 Toast 提示“需要Root权限”，获取权限后恢复可用
+
+### Changed
+- 底部 Dock 从三个标签扩展为「模块设置」「手表连接」「应用开关」「通知历史」四个标签；重新绘制导航图标，线条重叠处不再颜色加深
+- 「应用开关」固定显示「小米互联服务」并默认关闭，避免通知在 iPhone 与小米手机之间反复横跳，可按需手动开启
+- 放宽 iPhone 设备名称识别规则，兼容带空格、符号的写法及 Apple Phone、iOS Phone、Duo 等别名，改善新款 iPhone（iPhone 18 Pro / Pro Max、iPhone Air、iPhone Duo 等）识别
+- 「来自iPhone的消息」列表修正图标对齐、多余分割线、箭头颜色与深色页面背景
+- 版本号升级至 `1.1.0`（versionCode 37，构建号 0037）
+
+### Fixed
+- 修复关闭 Apple Watch 功能后常驻通知仍显示 Apple Watch 状态的问题
+- 修复 Apple Watch 卡片下方重复显示型号文字、连接状态部分场景显示异常的问题
+- 修复拨号线路选择器入口不易发现、需点击拨打后才弹出选择框的问题
+- 修复「小米互联服务」通知回流导致通知重复同步的问题
+
 ## [1.0.0] - 2026-12-18
 
 ### Added
