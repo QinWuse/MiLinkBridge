@@ -38,13 +38,27 @@ public final class LinkGuard {
     public static final String KEY_NOTIFY_MODE_IPHONE = "guard_notify_mode_iphone";
     public static final String KEY_NOTIFY_MODE_WATCH = "guard_notify_mode_watch";
     public static final String KEY_WATCH = "guard_watch";
+    public static final String KEY_WATCH_FEATURE = "watch_feature_enabled";
     public static final String KEY_INTERVAL = "guard_interval_min";
     public static final String KEY_INTERVAL_IPHONE = "guard_interval_min_iphone";
     public static final String KEY_INTERVAL_WATCH = "guard_interval_min_watch";
+    public static final String KEY_CALL_RECORD = "iphone_call_record";
 
     private static final String SCRIPT_FILE = "link_guard.sh";
+    private static final String CALL_SCRIPT_FILE = "call_recorder.sh";
     private static final String PID_FILE = "/data/local/tmp/milinkbridge_linkguard.pid";
     private static final String LOG_FILE = "/data/local/tmp/milinkbridge_linkguard.log";
+    private static final String CALL_PID_FILE = "/data/local/tmp/milinkbridge_callrec.pid";
+    private static final String CALL_CHILD_PID_FILE = "/data/local/tmp/milinkbridge_callrec_child.pid";
+    private static final String CALL_STOP_FILE = "/data/local/tmp/milinkbridge_callrec.stop";
+    private static final String CALL_CURRENT_FILE = "/data/local/tmp/milinkbridge_callrec.current";
+    private static final String CALL_VERSION_FILE = "/data/local/tmp/milinkbridge_callrec.ver";
+    private static final String CALL_VERSION = "2";
+    private static final String CALL_LOG_FILE = "/data/local/tmp/milinkbridge_callrec.log";
+    private static final String CALL_TRIGGER_FILE = "/data/local/tmp/milinkbridge_callrec.trigger";
+    private static final String CALL_HFP_STOP_FILE = "/data/local/tmp/milinkbridge_hfp.stop";
+    private static final String CALL_HFP_PID_FILE = "/data/local/tmp/milinkbridge_hfp.pid";
+    public static final String CALL_ARCHIVE_DIR = "CallRecordings";
     private static final String MARKER_OK = "MILINK_OK";
     private static final String MARKER_FAIL = "MILINK_FAIL";
 
@@ -82,6 +96,15 @@ public final class LinkGuard {
         return prefs(c).getBoolean(KEY_PAUSE_CALL, true);
     }
 
+    /** 实验性：检测到 iPhone 跨设备通话时自动录音（默认关闭）。 */
+    public static boolean callRecordEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_CALL_RECORD, false);
+    }
+
+    public static void setCallRecordEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_CALL_RECORD, enabled).apply();
+    }
+
     /** 连接状态通知：0 不通知 / 1 断开时 / 2 恢复时 / 3 断开和恢复时都通知。 */
     public static int notifyModeIphone(Context c) {
         int v = prefs(c).getInt(KEY_NOTIFY_MODE_IPHONE, 0);
@@ -103,6 +126,19 @@ public final class LinkGuard {
 
     public static boolean watchEnabled(Context c) {
         return prefs(c).getBoolean(KEY_WATCH, false);
+    }
+
+    /** Apple Watch 功能总开关；关闭后隐藏手表状态并停用所有手表相关功能。 */
+    public static boolean watchFeatureEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_WATCH_FEATURE, true);
+    }
+
+    public static void setWatchFeatureEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_WATCH_FEATURE, enabled).apply();
+    }
+
+    private static boolean watchGuardActive(Context c) {
+        return watchFeatureEnabled(c) && watchEnabled(c);
     }
 
     private static int normalizeInterval(int v) {
@@ -145,7 +181,7 @@ public final class LinkGuard {
         Context app = context.getApplicationContext();
         IO.execute(() -> {
             try {
-                if (isEnabled(app) || watchEnabled(app)) {
+                if (isEnabled(app) || watchGuardActive(app)) {
                     // 先停掉旧脚本，确保修改后的开关和间隔立即生效。
                     runSu(disableScript());
                     File script = writeScript(app);
@@ -161,9 +197,66 @@ public final class LinkGuard {
         });
     }
 
+    /** 按当前开关启动或停止 iPhone 通话自动录音守护。 */
+    public static void syncCallRecorderAsync(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                if (callRecordEnabled(app)) {
+                    // Do not restart an up-to-date daemon: opening the app in the
+                    // middle of a call must not split the ongoing recording.
+                    String currentApk = shQuote(app.getApplicationInfo().sourceDir);
+                    String state = runSu(String.join("\n",
+                            "if [ -f " + CALL_PID_FILE + " ]; then",
+                            "  P=$(cat " + CALL_PID_FILE + " 2>/dev/null)",
+                            "  if [ -n \"$P\" ] && kill -0 \"$P\" 2>/dev/null; then",
+                            "    V=$(cat " + CALL_VERSION_FILE + " 2>/dev/null | tr -d '\\r\\n ')",
+                            "    if [ \"$V\" = \"" + CALL_VERSION + "\" ] && [ -f " + currentApk + " ]; then",
+                            "      A=$(grep -m1 '^APK=' " + shQuote(new File(app.getFilesDir(), CALL_SCRIPT_FILE).getAbsolutePath()) + " 2>/dev/null | cut -d= -f2-)",
+                            "      if [ \"$A\" = " + currentApk + " ]; then echo MILINK_RUNNING; exit 0; fi",
+                            "    fi",
+                            "  fi",
+                            "fi",
+                            "echo MILINK_NEED",
+                            ""));
+                    if (state.contains("MILINK_RUNNING")) {
+                        Log.i(TAG, "[callrec] already running");
+                        return;
+                    }
+                    runSu(disableCallRecorderScript(app));
+                    File script = writeCallRecorderScript(app);
+                    String out = runSu(enableCallLauncher(script.getAbsolutePath()));
+                    Log.i(TAG, "[callrec] start ok=" + out.contains(MARKER_OK) + " " + out.trim());
+                } else {
+                    runSu(disableCallRecorderScript(app));
+                    Log.i(TAG, "[callrec] stopped");
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "[callrec] sync failed: " + error, error);
+            }
+        });
+    }
+
+    public static String callRecorderLogTail(int lines) {
+        String out = runSu("tail -n " + lines + " " + CALL_LOG_FILE + " 2>/dev/null");
+        return out == null ? "" : out;
+    }
+
     public static String logTail(Context context, int lines) {
         String out = runSu("tail -n " + lines + " " + LOG_FILE + " 2>/dev/null");
         return out == null ? "" : out;
+    }
+
+    /**
+     * 检测当前设备是否具备可用的 root 权限。仅用于界面启用状态与点击提示，不执行任何业务操作。
+     */
+    public static boolean hasRoot() {
+        String out = runSu("id");
+        if (out == null) return false;
+        String trimmed = out.trim();
+        if (trimmed.isEmpty() || "NO_SU".equals(trimmed) || "TIMEOUT".equals(trimmed)) return false;
+        return out.contains("uid=0");
     }
 
     /**
@@ -202,6 +295,17 @@ public final class LinkGuard {
      * 读取小米互联保存的 Apple Watch 类型（如 Series / SE / Ultra）。
      * 该信息不包含 GPS/蜂窝版本，也未提供具体代数编号，无法读取时返回 null。
      */
+    public static String queryDefaultOutgoingRoute() {
+        String out = runSu("dumpsys telecom 2>/dev/null | grep -m1 'defaultOutgoing:'");
+        if (out == null) return "未知";
+        String line = out.trim();
+        if (line.isEmpty() || "NO_SU".equals(line) || "TIMEOUT".equals(line)) return "未知";
+        if (line.contains("com.android.bluetooth")) return "iPhone（经iPhone拨出）";
+        if (line.contains("com.android.phone")) return "本机SIM卡";
+        if (line.contains("null")) return "未设置";
+        return "未知";
+    }
+
     public static String queryWatchModel() {
         String appList = runSu("nsenter -t 1 -m -- cat /data/data/com.milink.service/shared_prefs/app_list_prefs.xml 2>/dev/null || cat /data/data/com.milink.service/shared_prefs/app_list_prefs.xml 2>/dev/null");
         if (appList != null && !"NO_SU".equals(appList.trim())) {
@@ -227,6 +331,7 @@ public final class LinkGuard {
         return "Apple Watch " + model;
     }
 
+    
     /**
      * 尝试读取 Apple Watch 的设备名称（例如用户自定义的名称）；系统蓝牙信息通常只暴露名称
      * “Apple Watch”，不包含 Series/Ultra/SE 这类具体型号。无 root 或未找到时返回 null。
@@ -282,13 +387,172 @@ public final class LinkGuard {
         return file;
     }
 
+    private static File writeCallRecorderScript(Context app) throws IOException {
+        File dir = new File(app.getFilesDir(), CALL_ARCHIVE_DIR);
+        if (!dir.exists()) dir.mkdirs();
+        File file = new File(app.getFilesDir(), CALL_SCRIPT_FILE);
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(buildCallRecorderScript(app).getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+        }
+        return file;
+    }
+
+    private static String shQuote(String value) {
+        return "'" + (value == null ? "" : value.replace("'", "'\\''")) + "'";
+    }
+
+    /**
+     * Root daemon for experimental iPhone call recording. It watches the
+     * mirror_call_relay_active global setting written by Xiaomi Mirror while
+     * an iPhone call is relayed, starts CallRecorderMain through app_process,
+     * and asks it to finalise the WAV when the relay ends.
+     */
+    private static String buildCallRecorderScript(Context app) {
+        String apk = app.getApplicationInfo().sourceDir;
+        String outDir = new File(app.getFilesDir(), CALL_ARCHIVE_DIR).getAbsolutePath();
+        String dataDir = app.getApplicationInfo().dataDir;
+        return String.join("\n",
+                "#!/system/bin/sh",
+                "# MiLink Bridge experimental iPhone call recorder + HFP relay",
+                "PIDFILE=" + CALL_PID_FILE,
+                "RECPIDFILE=" + CALL_CHILD_PID_FILE,
+                "STOPFILE=" + CALL_STOP_FILE,
+                "CURFILE=" + CALL_CURRENT_FILE,
+                "TRIGGER=" + CALL_TRIGGER_FILE,
+                "HFPSTOP=" + CALL_HFP_STOP_FILE,
+                "HFPPID=" + CALL_HFP_PID_FILE,
+                "LOG=" + CALL_LOG_FILE,
+                "APK=" + shQuote(apk),
+                "OUTDIR=" + shQuote(outDir),
+                "APP_DATA=" + shQuote(dataDir),
+                "if [ -f \"$PIDFILE\" ]; then",
+                "  OLD=$(cat \"$PIDFILE\" 2>/dev/null)",
+                "  if [ -n \"$OLD\" ] && kill -0 \"$OLD\" 2>/dev/null; then exit 0; fi",
+                "fi",
+                "echo $$ > \"$PIDFILE\"",
+                "echo " + CALL_VERSION + " > " + CALL_VERSION_FILE,
+                "mkdir -p \"$OUTDIR\"",
+                "APPUID=$(stat -c %u \"$APP_DATA\" 2>/dev/null)",
+                "settings put global milinkbridge_call_record_enabled 1 >/dev/null 2>&1",
+                "rm -f \"$TRIGGER\" \"$HFPSTOP\" \"$HFPPID\"",
+                "HFPSTART=0",
+                "log() { echo \"$(date '+%m-%d %H:%M:%S') $1\" >> \"$LOG\"; }",
+                "is_rec() { [ -f \"$RECPIDFILE\" ] && RP=$(cat \"$RECPIDFILE\" 2>/dev/null) && [ -n \"$RP\" ] && kill -0 \"$RP\" 2>/dev/null; }",
+                "is_hfp() { [ -f \"$HFPPID\" ] && HP=$(cat \"$HFPPID\" 2>/dev/null) && [ -n \"$HP\" ] && kill -0 \"$HP\" 2>/dev/null; }",
+                "log \"通话录音守护启动\"",
+                "while true; do",
+                "  NOW=$(date +%s 2>/dev/null)",
+                "  [ -z \"$NOW\" ] && NOW=0",
+                "  if ! is_hfp; then",
+                "    rm -f \"$TRIGGER\"",
+                "    if [ $((NOW - HFPSTART)) -ge 5 ]; then",
+                "      HFPSTART=$NOW",
+                "      rm -f \"$HFPPID\" \"$HFPSTOP\"",
+                "      CLASSPATH=\"$APK\" /system/bin/su 2000 -c \"CLASSPATH='$APK' /system/bin/app_process /system/bin --nice-name=mlb_hfp io.github.qinwuse.milinkbridge.app.HfpRelayMain\" >> \"$LOG\" 2>&1 &",
+                "      log \"通话接力启动\"",
+                "    fi",
+                "  fi",
+                "  if [ -f \"$TRIGGER\" ] && is_hfp; then",
+                "    if ! is_rec; then",
+                "      TS=$(date +%Y%m%d_%H%M%S)",
+                "      OUT=\"$OUTDIR/iPhoneCall_${TS}.wav\"",
+                "      echo \"$OUT\" > \"$CURFILE\"",
+                "      rm -f \"$STOPFILE\"",
+                "      CLASSPATH=\"$APK\" app_process /system/bin io.github.qinwuse.milinkbridge.app.CallRecorderMain \"$OUT\" \"$STOPFILE\" >> \"$LOG\" 2>&1 &",
+                "      echo $! > \"$RECPIDFILE\"",
+                "      log \"开始录音 $OUT\"",
+                "    fi",
+                "  else",
+                "    if is_rec; then",
+                "      touch \"$STOPFILE\"",
+                "      sleep 1",
+                "      RP=$(cat \"$RECPIDFILE\" 2>/dev/null)",
+                "      if [ -n \"$RP\" ] && kill -0 \"$RP\" 2>/dev/null; then kill \"$RP\" 2>/dev/null; fi",
+                "      rm -f \"$RECPIDFILE\" \"$STOPFILE\"",
+                "      CUR=$(cat \"$CURFILE\" 2>/dev/null)",
+                "      if [ -n \"$CUR\" ] && [ -f \"$CUR\" ]; then",
+                "        [ -n \"$APPUID\" ] && chown \"$APPUID:$APPUID\" \"$CUR\" 2>/dev/null",
+                "        chmod 600 \"$CUR\" 2>/dev/null",
+                "        log \"录音结束 $CUR\"",
+                "        am broadcast --include-stopped-packages -a io.github.qinwuse.milinkbridge.action.CALL_RECORDED -n io.github.qinwuse.milinkbridge/.app.CallRecordReceiver --es path \"$CUR\" >/dev/null 2>&1",
+                "      fi",
+                "      rm -f \"$CURFILE\"",
+                "    fi",
+                "  fi",
+                "  sleep 1",
+                "done",
+                "");
+    }
+
+    private static String enableCallLauncher(String scriptPath) {
+        return String.join("\n",
+                "if command -v nohup >/dev/null 2>&1; then",
+                "  nohup sh '" + scriptPath + "' >/dev/null 2>&1 &",
+                "else",
+                "  sh '" + scriptPath + "' >/dev/null 2>&1 &",
+                "fi",
+                "sleep 1",
+                "PIDFILE=" + CALL_PID_FILE,
+                "if [ -f \"$PIDFILE\" ] && kill -0 \"$(cat \"$PIDFILE\")\" 2>/dev/null; then",
+                "  echo " + MARKER_OK,
+                "else",
+                "  echo " + MARKER_FAIL,
+                "fi",
+                "");
+    }
+
+    private static String disableCallRecorderScript(Context app) {
+        String dataDir = app.getApplicationInfo().dataDir;
+        return String.join("\n",
+                "touch " + CALL_STOP_FILE + " 2>/dev/null",
+                "PIDFILE=" + CALL_PID_FILE,
+                "RECPIDFILE=" + CALL_CHILD_PID_FILE,
+                "STOPFILE=" + CALL_STOP_FILE,
+                "CURFILE=" + CALL_CURRENT_FILE,
+                "TRIGGER=" + CALL_TRIGGER_FILE,
+                "HFPSTOP=" + CALL_HFP_STOP_FILE,
+                "HFPPID=" + CALL_HFP_PID_FILE,
+                "touch \"$HFPSTOP\" 2>/dev/null",
+                "rm -f \"$TRIGGER\" 2>/dev/null",
+                "if [ -f \"$PIDFILE\" ]; then",
+                "  OLD=$(cat \"$PIDFILE\" 2>/dev/null)",
+                "  [ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null",
+                "  rm -f \"$PIDFILE\"",
+                "fi",
+                "if [ -f \"$HFPPID\" ]; then",
+                "  HP=$(cat \"$HFPPID\" 2>/dev/null)",
+                "  [ -n \"$HP\" ] && kill \"$HP\" 2>/dev/null",
+                "  rm -f \"$HFPPID\"",
+                "fi",
+                "pkill -f mlb_hfp 2>/dev/null",
+                "settings delete global milinkbridge_call_record_enabled >/dev/null 2>&1",
+                "if [ -f \"$RECPIDFILE\" ]; then",
+                "  RP=$(cat \"$RECPIDFILE\" 2>/dev/null)",
+                "  [ -n \"$RP\" ] && kill -0 \"$RP\" 2>/dev/null && touch \"$STOPFILE\"",
+                "  sleep 1",
+                "  [ -n \"$RP\" ] && kill -0 \"$RP\" 2>/dev/null && kill \"$RP\" 2>/dev/null",
+                "  rm -f \"$RECPIDFILE\" \"$STOPFILE\"",
+                "  CUR=$(cat \"$CURFILE\" 2>/dev/null)",
+                "  if [ -n \"$CUR\" ] && [ -f \"$CUR\" ]; then",
+                "    APPUID=$(stat -c %u " + shQuote(dataDir) + " 2>/dev/null)",
+                "    [ -n \"$APPUID\" ] && chown \"$APPUID:$APPUID\" \"$CUR\" 2>/dev/null",
+                "    chmod 600 \"$CUR\" 2>/dev/null",
+                "    am broadcast --include-stopped-packages -a io.github.qinwuse.milinkbridge.action.CALL_RECORDED -n io.github.qinwuse.milinkbridge/.app.CallRecordReceiver --es path \"$CUR\" >/dev/null 2>&1",
+                "  fi",
+                "fi",
+                "rm -f \"$STOPFILE\" \"$CURFILE\" \"$HFPSTOP\" \"$HFPPID\" \"$TRIGGER\" " + CALL_VERSION_FILE,
+                "echo " + MARKER_OK,
+                "");
+    }
+
     private static String buildScript(Context app) {
         int iphoneMinutes = intervalMinutesIphone(app);
         int watchMinutes = intervalMinutesWatch(app);
         int iphoneIntervalSeconds = iphoneMinutes == 0 ? 10 : iphoneMinutes * 60;
         int watchIntervalSeconds = watchMinutes == 0 ? 10 : watchMinutes * 60;
         boolean iphoneOn = isEnabled(app);
-        boolean watchOn = watchEnabled(app);
+        boolean watchOn = watchGuardActive(app);
         int tickSeconds;
         if (iphoneOn && watchOn) tickSeconds = Math.min(iphoneIntervalSeconds, watchIntervalSeconds);
         else if (iphoneOn) tickSeconds = iphoneIntervalSeconds;
@@ -305,7 +569,7 @@ public final class LinkGuard {
                 "TICK_SLEEP=" + tickSeconds,
                 "THRESHOLD=3",
                 "IPHONE=" + (isEnabled(app) ? 1 : 0),
-                "WATCH=" + (watchEnabled(app) ? 1 : 0),
+                "WATCH=" + (watchGuardActive(app) ? 1 : 0),
                 "RESTART=" + (restartService(app) ? 1 : 0),
                 "BTTOGGLE=" + (toggleBluetooth(app) ? 1 : 0),
                 "PAUSECALL=" + (pauseInCall(app) ? 1 : 0),
@@ -479,7 +743,7 @@ public final class LinkGuard {
                 "");
     }
 
-    private static String runSu(String script) {
+    static String runSu(String script) {
         for (String su : SU_BINARIES) {
             Process process = null;
             try {

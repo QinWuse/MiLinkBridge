@@ -156,7 +156,7 @@ public class StatusNotificationService extends Service {
         createChannel();
         // 必须在 onCreate/onStartCommand 内尽快进入前台，先显示占位内容
         showForeground(new StatusSnapshot(false, "正在读取连接状态…", true,
-                "Apple Watch：正在读取连接状态…", "正在读取连接状态…"));
+                "", "正在读取连接状态…"));
         mainHandler.postDelayed(pollRunnable, 300);
     }
 
@@ -212,7 +212,7 @@ public class StatusNotificationService extends Service {
         if (Build.VERSION.SDK_INT < 26 || notificationManager == null) return;
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, "连接状态", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("常驻显示iPhone与Apple Watch的连接状态");
+        channel.setDescription("常驻显示设备连接状态");
         channel.setShowBadge(false);
         channel.setSound(null, null);
         channel.enableVibration(false);
@@ -317,24 +317,30 @@ public class StatusNotificationService extends Service {
             iphoneShort = shown + " 未连接";
         }
 
-        String watchLine;
-        String watchShort;
-        String customWatch = getNameWatch(this);
-        String watchModel = resolveWatchModel(rootOk);
-        String watchLabel = compactWatchLabel(watchModel);
-        String watchBase = customWatch.isEmpty() ? watchLabel : customWatch;
-        if (!rootOk) {
-            watchLine = watchBase + "：状态未知";
-            watchShort = fitWatchStatus(watchBase, "状态未知");
-        } else if (watchConn) {
-            watchLine = watchBase + "：已连接";
-            watchShort = fitWatchStatus(watchBase, "已连接");
+        String watchLine = "";
+        String summary;
+        if (LinkGuard.watchFeatureEnabled(this)) {
+            String watchShort;
+            String customWatch = getNameWatch(this);
+            String watchModel = resolveWatchModel(rootOk);
+            String watchLabel = compactWatchLabel(watchModel);
+            String watchBase = customWatch.isEmpty() ? watchLabel : customWatch;
+            if (!rootOk) {
+                watchLine = watchBase + "：状态未知";
+                watchShort = fitWatchStatus(watchBase, "状态未知");
+            } else if (watchConn) {
+                watchLine = watchBase + "：已连接";
+                watchShort = fitWatchStatus(watchBase, "已连接");
+            } else {
+                watchLine = watchBase + "：未连接";
+                watchShort = fitWatchStatus(watchBase, "未连接");
+            }
+            // 手机和手表分成两行显示，手表使用完整型号名，避免与手机用点拼接后自动折行
+            summary = iphoneShort + "\n" + watchShort;
         } else {
-            watchLine = watchBase + "：未连接";
-            watchShort = fitWatchStatus(watchBase, "未连接");
+            // 关闭 Apple Watch 功能后，通知栏只显示 iPhone 状态
+            summary = iphoneShort;
         }
-        // 手机和手表分成两行显示，手表使用完整型号名，避免与手机用点拼接后自动折行
-        String summary = iphoneShort + "\n" + watchShort;
         return new StatusSnapshot(iphoneConn, iphoneLine, rootOk, watchLine, summary);
     }
 

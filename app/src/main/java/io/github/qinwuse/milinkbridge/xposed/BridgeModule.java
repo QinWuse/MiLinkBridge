@@ -27,6 +27,9 @@ public final class BridgeModule extends XposedModule {
     private static final String TAG = "MiLinkBridge";
     private static final String TARGET_PACKAGE = "com.milink.service";
     private static final String MIRROR_PACKAGE = "com.xiaomi.mirror";
+    private static final String BLUETOOTH_PACKAGE = "com.android.bluetooth";
+    private static final String CONTACTS_PACKAGE = "com.android.contacts";
+    private static final String MMS_PACKAGE = "com.android.mms";
 
     /**
      * Process matching is intentionally loose: HyperOS builds from different
@@ -50,6 +53,24 @@ public final class BridgeModule extends XposedModule {
                 Log.i(TAG, "mirror module loaded: process=" + Application.getProcessName()
                         + ", hooks=" + installed + "/" + FlipMirrorHooks.HOOK_COUNT
                         + ", version=" + BuildConfig.VERSION_NAME);
+                return;
+            }
+            if (BLUETOOTH_PACKAGE.equals(param.getPackageName())) {
+                int installed = HfpClientHooks.install(this, param.getDefaultClassLoader());
+                Log.i(TAG, "bluetooth module loaded: hooks=" + installed + "/"
+                        + HfpClientHooks.HOOK_COUNT + ", version=" + BuildConfig.VERSION_NAME);
+                return;
+            }
+            if (CONTACTS_PACKAGE.equals(param.getPackageName())) {
+                int installed = DialerHooks.install(this, param.getDefaultClassLoader());
+                Log.i(TAG, "contacts module loaded: hooks=" + installed + "/1, version="
+                        + BuildConfig.VERSION_NAME);
+                return;
+            }
+            if (MMS_PACKAGE.equals(param.getPackageName())) {
+                int installed = MessagingHooks.install(this, param.getDefaultClassLoader());
+                Log.i(TAG, "mms module loaded: hooks=" + installed + "/1, version="
+                        + BuildConfig.VERSION_NAME);
                 return;
             }
             if (!TARGET_PACKAGE.equals(param.getPackageName())) return;

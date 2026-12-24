@@ -12,6 +12,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 
+import io.github.qinwuse.milinkbridge.app.SmsInboxWriter;
 import io.github.qinwuse.milinkbridge.icon.IconPackImporter;
 import io.github.qinwuse.milinkbridge.icon.IconStore;
 
@@ -27,13 +28,15 @@ import java.io.InputStream;
  */
 public class BridgeProvider extends ContentProvider {
     private static final String DB_NAME = "bridge.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 4;
     private static final int MATCH_CONFIG = 1;
     private static final int MATCH_HISTORY = 2;
     private static final int MATCH_STATUS = 3;
     private static final int MATCH_LOCAL = 4;
     private static final int MATCH_CUSTOM = 5;
     private static final int MATCH_PACK_VERSION = 6;
+    private static final int MATCH_SMS = 7;
+    private static final int MATCH_IPHONE_SMS = 8;
 
     private static final String DEFAULT_CONFIG = "{\"apps\":{},\"region\":\"cn\"}";
 
@@ -47,6 +50,10 @@ public class BridgeProvider extends ContentProvider {
         MATCHER.addURI(BridgeContract.AUTHORITY, "local", MATCH_LOCAL);
         MATCHER.addURI(BridgeContract.AUTHORITY, "custom_icon/*", MATCH_CUSTOM);
         MATCHER.addURI(BridgeContract.AUTHORITY, "icon_pack_version", MATCH_PACK_VERSION);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "sms_pending", MATCH_SMS);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "sms_pending/#", MATCH_SMS);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "iphone_sms", MATCH_IPHONE_SMS);
+        MATCHER.addURI(BridgeContract.AUTHORITY, "iphone_sms/#", MATCH_IPHONE_SMS);
     }
 
     private DbHelper helper;
@@ -74,6 +81,10 @@ public class BridgeProvider extends ContentProvider {
                 return "vnd.android.cursor.item/vnd.io.github.qinwuse.milinkbridge.custom_icon";
             case MATCH_PACK_VERSION:
                 return "vnd.android.cursor.item/vnd.io.github.qinwuse.milinkbridge.icon_pack_version";
+            case MATCH_SMS:
+                return "vnd.android.cursor.dir/vnd.io.github.qinwuse.milinkbridge.sms_pending";
+            case MATCH_IPHONE_SMS:
+                return "vnd.android.cursor.dir/vnd.io.github.qinwuse.milinkbridge.iphone_sms";
             default:
                 return null;
         }
@@ -164,6 +175,48 @@ public class BridgeProvider extends ContentProvider {
             out.addRow(new Object[]{version});
             return out;
         }
+        if (match == MATCH_SMS) {
+            SQLiteDatabase db = helper.getReadableDatabase();
+            String[] columns = new String[]{BridgeContract.COL_ID, BridgeContract.COL_TIME,
+                    BridgeContract.COL_ADDRESS, BridgeContract.COL_BODY, BridgeContract.COL_DATE};
+            Cursor raw = db.query("pending_sms", columns, null, null, null, null,
+                    "_id ASC", "20");
+            MatrixCursor out = new MatrixCursor(columns);
+            try {
+                while (raw.moveToNext()) {
+                    out.addRow(new Object[]{
+                            raw.getLong(0), raw.getLong(1), raw.getString(2),
+                            raw.getString(3), raw.getLong(4)
+                    });
+                }
+            } finally {
+                raw.close();
+            }
+            return out;
+        }
+        if (match == MATCH_IPHONE_SMS) {
+            SQLiteDatabase db = helper.getReadableDatabase();
+            String[] columns = new String[]{
+                    BridgeContract.COL_ID, BridgeContract.COL_TIME, BridgeContract.COL_ADDRESS,
+                    BridgeContract.COL_NAME, BridgeContract.COL_BODY, BridgeContract.COL_DATE,
+                    BridgeContract.COL_SMS_ID, BridgeContract.COL_THREAD_ID
+            };
+            Cursor raw = db.query("iphone_sms", columns, null, null, null, null,
+                    "date DESC, _id DESC", "500");
+            MatrixCursor out = new MatrixCursor(columns);
+            try {
+                while (raw.moveToNext()) {
+                    out.addRow(new Object[]{
+                            raw.getLong(0), raw.getLong(1), raw.getString(2),
+                            raw.getString(3), raw.getString(4), raw.getLong(5),
+                            raw.getLong(6), raw.getLong(7)
+                    });
+                }
+            } finally {
+                raw.close();
+            }
+            return out;
+        }
         return null;
     }
 
@@ -225,6 +278,48 @@ public class BridgeProvider extends ContentProvider {
             notifyChanged(BridgeContract.URI_LOCAL);
             return ContentUris.withAppendedId(BridgeContract.URI_LOCAL, id);
         }
+        if (match == MATCH_SMS) {
+            String body = values.getAsString(BridgeContract.COL_BODY);
+            String address = values.getAsString(BridgeContract.COL_ADDRESS);
+            if (body == null || body.isEmpty() || address == null || address.trim().isEmpty()) {
+                return null;
+            }
+            long now = System.currentTimeMillis();
+            if (!values.containsKey(BridgeContract.COL_TIME)) {
+                values.put(BridgeContract.COL_TIME, now);
+            }
+            if (!values.containsKey(BridgeContract.COL_DATE)) {
+                values.put(BridgeContract.COL_DATE, now);
+            }
+            SQLiteDatabase db = helper.getWritableDatabase();
+            long id = db.insert("pending_sms", null, values);
+            if (id < 0) return null;
+            Context context = getContext();
+            if (context != null) {
+                SmsInboxWriter.flushAsync(context);
+            }
+            return ContentUris.withAppendedId(BridgeContract.URI_SMS, id);
+        }
+        if (match == MATCH_IPHONE_SMS) {
+            String body = values.getAsString(BridgeContract.COL_BODY);
+            String address = values.getAsString(BridgeContract.COL_ADDRESS);
+            if (body == null || body.isEmpty() || address == null || address.trim().isEmpty()) {
+                return null;
+            }
+            long now = System.currentTimeMillis();
+            if (!values.containsKey(BridgeContract.COL_TIME)) {
+                values.put(BridgeContract.COL_TIME, now);
+            }
+            if (!values.containsKey(BridgeContract.COL_DATE)) {
+                values.put(BridgeContract.COL_DATE, now);
+            }
+            SQLiteDatabase db = helper.getWritableDatabase();
+            long id = db.insert("iphone_sms", null, values);
+            if (id < 0) return null;
+            trimSmsHistory(db);
+            notifyChanged(BridgeContract.URI_IPHONE_SMS);
+            return ContentUris.withAppendedId(BridgeContract.URI_IPHONE_SMS, id);
+        }
         return null;
     }
 
@@ -279,6 +374,28 @@ public class BridgeProvider extends ContentProvider {
             db.delete("settings", "key=?", new String[]{"config"});
             notifyChanged(BridgeContract.URI_CONFIG);
             return 1;
+        }
+        if (MATCHER.match(uri) == MATCH_SMS) {
+            String id = uri.getLastPathSegment();
+            if (id == null || !id.matches("\\d+")) return 0;
+            SQLiteDatabase db = helper.getWritableDatabase();
+            return db.delete("pending_sms", "_id=?", new String[]{id});
+        }
+        if (MATCHER.match(uri) == MATCH_IPHONE_SMS) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            int count;
+            if (selection != null && !selection.trim().isEmpty()) {
+                count = db.delete("iphone_sms", selection, selectionArgs);
+            } else {
+                String id = uri.getLastPathSegment();
+                if (id != null && id.matches("\\d+")) {
+                    count = db.delete("iphone_sms", "_id=?", new String[]{id});
+                } else {
+                    count = db.delete("iphone_sms", null, null);
+                }
+            }
+            notifyChanged(BridgeContract.URI_IPHONE_SMS);
+            return count;
         }
         return 0;
     }
@@ -353,6 +470,16 @@ public class BridgeProvider extends ContentProvider {
         }
     }
 
+    private void trimSmsHistory(SQLiteDatabase db) {
+        try {
+            db.delete("iphone_sms", "date<?", new String[]{
+                    String.valueOf(System.currentTimeMillis() - 90L * 24L * 60L * 60L * 1000L)});
+            db.execSQL("DELETE FROM iphone_sms WHERE _id NOT IN "
+                    + "(SELECT _id FROM iphone_sms ORDER BY date DESC, _id DESC LIMIT 500)");
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void notifyChanged(Uri uri) {
         Context context = getContext();
         if (context != null && context.getContentResolver() != null) {
@@ -382,6 +509,8 @@ public class BridgeProvider extends ContentProvider {
             db.execSQL("CREATE INDEX idx_history_time ON history(time DESC)");
             db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
             createLocalNotes(db);
+            createPendingSms(db);
+            createIphoneSms(db);
         }
 
         @Override
@@ -389,6 +518,34 @@ public class BridgeProvider extends ContentProvider {
             if (oldVersion < 2) {
                 createLocalNotes(db);
             }
+            if (oldVersion < 3) {
+                createPendingSms(db);
+            }
+            if (oldVersion < 4) {
+                createIphoneSms(db);
+            }
+        }
+
+        private static void createIphoneSms(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS iphone_sms ("
+                    + "_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + "time INTEGER NOT NULL, "
+                    + "address TEXT NOT NULL, "
+                    + "name TEXT, "
+                    + "body TEXT NOT NULL, "
+                    + "date INTEGER NOT NULL, "
+                    + "sms_id INTEGER NOT NULL DEFAULT 0, "
+                    + "thread_id INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_iphone_sms_date ON iphone_sms(date DESC)");
+        }
+
+        private static void createPendingSms(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS pending_sms ("
+                    + "_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + "time INTEGER NOT NULL, "
+                    + "address TEXT NOT NULL, "
+                    + "body TEXT NOT NULL, "
+                    + "date INTEGER NOT NULL)");
         }
 
         private static void createLocalNotes(SQLiteDatabase db) {

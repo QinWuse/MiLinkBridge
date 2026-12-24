@@ -14,6 +14,23 @@ public final class BridgeContract {
     /** Recent notifications posted natively on the Xiaomi phone, used for duplicate detection. */
     public static final Uri URI_LOCAL = Uri.parse("content://" + AUTHORITY + "/local");
 
+    /** Pending iPhone SMS rows waiting to be inserted into the system inbox via root. */
+    public static final Uri URI_SMS = Uri.parse("content://" + AUTHORITY + "/sms_pending");
+
+    /** iPhone SMS rows that were written into the system inbox, used by "来自iPhone的消息". */
+    public static final Uri URI_IPHONE_SMS = Uri.parse("content://" + AUTHORITY + "/iphone_sms");
+
+    // Pending SMS columns
+    public static final String COL_ADDRESS = "address";
+    public static final String COL_BODY = "body";
+    public static final String COL_DATE = "date";
+    public static final String COL_NAME = "name";
+    public static final String COL_SMS_ID = "sms_id";
+    public static final String COL_THREAD_ID = "thread_id";
+
+    /** Status flag published by the Bluetooth HFP hook: "1" while iPhone HFP client is connected. */
+    public static final String STATUS_HFP_CONNECTED = "hfp_connected";
+
     /** Base URI for user-imported custom icon pack entries. */
     public static final String URI_CUSTOM_BASE = "content://" + AUTHORITY + "/custom_icon/";
 
@@ -95,6 +112,9 @@ public final class BridgeContract {
 
     /** JSON key holding the experimental flip-phone auto inner-screen mirroring switch (default false). */
     public static final String KEY_FLIP_AUTO_INNER = "flipAutoInner";
+
+    /** JSON key holding whether incoming iPhone SMS are written to the system Messages inbox (default true). */
+    public static final String KEY_SMS_SYNC = "smsSync";
 
     public static final String DEFAULT_REGION = "cn";
 

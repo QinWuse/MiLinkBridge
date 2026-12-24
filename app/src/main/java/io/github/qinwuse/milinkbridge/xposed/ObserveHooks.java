@@ -405,9 +405,12 @@ final class ObserveHooks {
                     + ", date=" + date + ", ageMs=" + NotificationDedup.ageMs(date, now)
                     + ", titleLen=" + length(title) + ", textLen=" + length(message)
                     + ", device=" + device + ")");
-            if (context != null && BridgeConfig.ENABLE_HISTORY) {
-                BridgeClient.recordHistory(context, appId, title, message, device, uid,
-                        BridgeContract.STATUS_SYNCED);
+            if (context != null) {
+                BridgeClient.syncSms(context, appId, title, subtitle, message, date);
+                if (BridgeConfig.ENABLE_HISTORY) {
+                    BridgeClient.recordHistory(context, appId, title, message, device, uid,
+                            BridgeContract.STATUS_SYNCED);
+                }
             }
             return result;
         });
@@ -452,6 +455,7 @@ final class ObserveHooks {
     private static boolean isBridgeTestNotification(String title, String subtitle, String message) {
         if (contains(title, "MiLinkBridge 通知测试")) return true;
         if (contains(message, "这是一条模拟的iPhone通知")) return true;
+        if (contains(message, "这是一条来自iPhone的测试短信")) return true;
         return contains(message, "经小米互联服务发送到 iPhone，再回流到本机");
     }
 

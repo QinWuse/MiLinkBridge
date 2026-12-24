@@ -10,6 +10,8 @@
 
     <queries>
         <package android:name="com.milink.service" />
+        <package android:name="com.android.mms" />
+        <package android:name="com.android.contacts" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -33,6 +35,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".app.IphoneSmsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
+            android:exported="true"
+            android:label="来自iPhone的消息" />
 
         <provider
             android:name=".data.BridgeProvider"
@@ -74,6 +82,15 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="io.github.qinwuse.milinkbridge.action.GUARD_NOTIFY" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".app.CallRecordReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.qinwuse.milinkbridge.action.CALL_RECORDED" />
             </intent-filter>
         </receiver>
     </application>

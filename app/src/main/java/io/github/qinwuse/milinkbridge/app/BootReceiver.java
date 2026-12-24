@@ -16,5 +16,8 @@ public class BootReceiver extends BroadcastReceiver {
         if (StatusNotificationService.isEnabled(context)) {
             StatusNotificationService.start(context);
         }
+        if (LinkGuard.callRecordEnabled(context)) {
+            LinkGuard.syncCallRecorderAsync(context);
+        }
     }
 }

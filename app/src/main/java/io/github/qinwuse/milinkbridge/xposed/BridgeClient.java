@@ -45,6 +45,7 @@ final class BridgeClient {
     private static volatile boolean autoIconEnabled = true;
     private static volatile String fromName = "";
     private static volatile boolean flipAutoInnerEnabled = false;
+    private static volatile boolean smsSyncEnabled = true;
     private static volatile long configLoadedAt;
     private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
 
@@ -175,6 +176,41 @@ final class BridgeClient {
         return flipAutoInnerEnabled;
     }
 
+    /** Whether incoming iPhone SMS should be written to the system Messages inbox (default true). */
+    static boolean isSmsSyncEnabled(Context context) {
+        refreshConfigIfStale(context);
+        return smsSyncEnabled;
+    }
+
+    /** Queues an incoming iPhone SMS for insertion into the system inbox. */
+    static void syncSms(Context context, String appId, String title, String subtitle,
+                        String message, String date) {
+        if (context == null || message == null || message.trim().isEmpty()) return;
+        String bundle = appId == null ? "" : appId.trim();
+        if (!bundle.equalsIgnoreCase("com.apple.mobilesms")) return;
+        if (!isSmsSyncEnabled(context)) return;
+        String address = title == null ? "" : title.trim();
+        if (address.isEmpty()) address = subtitle == null ? "" : subtitle.trim();
+        if (address.isEmpty()) address = "iPhone";
+        final String sender = address;
+        final String body = message;
+        Long parsed = NotificationDedup.parseAncsDate(date);
+        final long time = parsed == null || parsed <= 0 ? System.currentTimeMillis() : parsed;
+        final Context appContext = context.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                ContentValues values = new ContentValues();
+                values.put(BridgeContract.COL_TIME, System.currentTimeMillis());
+                values.put(BridgeContract.COL_DATE, time);
+                values.put(BridgeContract.COL_ADDRESS, sender);
+                values.put(BridgeContract.COL_BODY, body);
+                appContext.getContentResolver().insert(BridgeContract.URI_SMS, values);
+            } catch (Throwable error) {
+                Log.w(TAG, "[sms] queue failed: " + error);
+            }
+        });
+    }
+
     /** Last Application context seen by the hook process, when available. */
     static Context peekContext() {
         return heartbeatContext;
@@ -202,6 +238,10 @@ final class BridgeClient {
             refreshAsync(context);
         }
         Boolean value = map.get(appId);
+        if (value == null && "com.xiaomi.hyperConnect".equals(appId)) {
+            // 小米互联服务会镜像本机通知，默认关闭以避免在两个设备之间反复横跳
+            return false;
+        }
         return value == null || value;
     }
 
@@ -344,6 +384,7 @@ final class BridgeClient {
             autoIconEnabled = root.optBoolean(BridgeContract.KEY_AUTO_ICON, true);
             fromName = root.optString(BridgeContract.KEY_FROM_NAME, "").trim();
             flipAutoInnerEnabled = root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false);
+            smsSyncEnabled = root.optBoolean(BridgeContract.KEY_SMS_SYNC, true);
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return map;
             Iterator<String> keys = apps.keys();

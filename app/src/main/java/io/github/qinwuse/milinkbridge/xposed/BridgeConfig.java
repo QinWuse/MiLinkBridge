@@ -54,11 +54,17 @@ final class BridgeConfig {
     /** Extra device types seen for iPhone targets on other ROM builds. */
     static final int[] IPHONE_DEVICE_TYPES = {11, 12, 13};
 
-    /** True when a device name looks like an iPhone (case-insensitive). */
+    /** True when a device name looks like an iPhone (case-insensitive, space/punctuation tolerant). */
     static boolean looksLikeIphone(String deviceName) {
         if (deviceName == null) return false;
         String lower = deviceName.toLowerCase(java.util.Locale.ROOT);
-        return lower.contains("iphone") || lower.contains("苹果手机");
+        String compact = lower.replaceAll("[\\s\\u00A0\\-_]+", "");
+        return compact.contains("iphone")
+                || compact.contains("applephone")
+                || compact.contains("iosphone")
+                || lower.contains("苹果手机")
+                || lower.contains("苹果电话")
+                || compact.equals("duo");
     }
 
     /**
