@@ -51,8 +51,8 @@ public class StatusNotificationService extends Service {
     private NotificationManager notificationManager;
     private String cachedWatchModel;
     private int pollCount;
-    private StatusSnapshot lastSnapshot = new StatusSnapshot(false, "正在读取连接状态…", true,
-            "", "正在读取连接状态…");
+    private StatusSnapshot lastSnapshot = new StatusSnapshot(false, "正在读取连接状态…", false,
+            false, "正在读取连接状态…", "正在读取连接状态…");
 
     public static boolean isEnabled(Context context) {
         SharedPreferences p = context.getApplicationContext()
@@ -273,14 +273,16 @@ public class StatusNotificationService extends Service {
         final boolean iphoneConnected;
         final String iphoneLine;
         final boolean rootOk;
+        final boolean watchConnected;
         final String watchLine;
         final String summary;
 
         StatusSnapshot(boolean iphoneConnected, String iphoneLine, boolean rootOk,
-                       String watchLine, String summary) {
+                       boolean watchConnected, String watchLine, String summary) {
             this.iphoneConnected = iphoneConnected;
             this.iphoneLine = iphoneLine;
             this.rootOk = rootOk;
+            this.watchConnected = watchConnected;
             this.watchLine = watchLine;
             this.summary = summary;
         }
@@ -315,15 +317,23 @@ public class StatusNotificationService extends Service {
             Log.w(TAG, "status query failed: " + error);
         }
 
-        boolean[] conn = LinkGuard.queryConnectionState();
-        boolean rootOk = conn != null;
+        boolean[] conn = LinkGuard.queryConnectionStateStable();
+        boolean rootOk = conn != null || lastSnapshot.rootOk;
         boolean iphoneConn;
         boolean watchConn = false;
-        if (rootOk) {
+        if (conn != null) {
             iphoneConn = conn[0];
             watchConn = conn[1];
+        } else if (lastSnapshot.rootOk) {
+            // 临时 root 查询失败时沿用上一次确认状态，避免通知栏闪成「状态未知 / 未连接」
+            iphoneConn = lastSnapshot.iphoneConnected;
+            watchConn = lastSnapshot.watchConnected;
         } else {
             iphoneConn = moduleActive && !lastDevice.isEmpty();
+        }
+        if (conn != null && (conn[0] != lastSnapshot.iphoneConnected
+                || conn[1] != lastSnapshot.watchConnected)) {
+            Log.i(TAG, "connection state iphone=" + conn[0] + " watch=" + conn[1]);
         }
 
         String customIphone = getNameIphone(this);
@@ -365,7 +375,7 @@ public class StatusNotificationService extends Service {
             // 关闭 Apple Watch 功能后，通知栏只显示 iPhone 状态
             summary = iphoneShort;
         }
-        return new StatusSnapshot(iphoneConn, iphoneLine, rootOk, watchLine, summary);
+        return new StatusSnapshot(iphoneConn, iphoneLine, rootOk, watchConn, watchLine, summary);
     }
 
     /**

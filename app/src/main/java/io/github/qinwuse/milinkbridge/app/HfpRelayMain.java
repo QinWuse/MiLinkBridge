@@ -33,6 +33,7 @@ public final class HfpRelayMain {
 
     private static volatile Object proxy;
     private static volatile BluetoothDevice target;
+    private static volatile boolean recordMode = true;
 
     private HfpRelayMain() {
     }
@@ -40,9 +41,13 @@ public final class HfpRelayMain {
     public static void main(String[] args) {
         Looper.prepareMainLooper();
         try {
+            if (args != null && args.length > 0) {
+                recordMode = !"0".equals(args[0] == null ? "" : args[0].trim());
+            }
             writePid();
             new File(STOP_FILE).delete();
             new File(TRIGGER_FILE).delete();
+            log("MODE record=" + recordMode);
 
             Context context = initContext();
             Object adapter = initAdapter(context);
@@ -143,10 +148,15 @@ public final class HfpRelayMain {
         long lastConnectAt = 0;
         long lastPolicyFixAt = 0;
         long lastAudioRequestAt = 0;
+        long lastAudioResetAt = 0;
+        long audioChangedAt = 0;
+        int lastAudioSeen = Integer.MIN_VALUE;
         int lastState = Integer.MIN_VALUE;
         int lastAudio = Integer.MIN_VALUE;
         int lastCalls = -1;
         boolean lastTrigger = false;
+        boolean hadCall = false;
+        boolean profileResetForIdle = false;
         Method getState;
         Method getPolicy;
         Method connect;
@@ -155,6 +165,7 @@ public final class HfpRelayMain {
         Method getAudioState;
         Method getCurrentCalls;
         Method connectAudio;
+        Method disconnectAudio;
         try {
             getState = proxy.getClass().getMethod("getConnectionState", BluetoothDevice.class);
             getPolicy = tryMethod(proxy.getClass(), "getConnectionPolicy", BluetoothDevice.class);
@@ -163,6 +174,7 @@ public final class HfpRelayMain {
             getAudioState = proxy.getClass().getMethod("getAudioState", BluetoothDevice.class);
             getCurrentCalls = proxy.getClass().getMethod("getCurrentCalls", BluetoothDevice.class);
             connectAudio = tryMethod(proxy.getClass(), "connectAudio", BluetoothDevice.class);
+            disconnectAudio = tryMethod(proxy.getClass(), "disconnectAudio", BluetoothDevice.class);
             setPolicy = tryMethod(proxy.getClass(), "setConnectionPolicy", BluetoothDevice.class, int.class);
         } catch (Throwable error) {
             log("METHOD_ERROR " + error);
@@ -232,30 +244,82 @@ public final class HfpRelayMain {
                         log("CALLS_FAIL " + error);
                     }
                     int callCount = calls == null ? -1 : calls.size();
-                    // Like a Bluetooth band, request the HFP audio path once a call is active
-                    // so the call and system recorder run on the Xiaomi phone.
-                    if (audio == 0 && callCount == 1 && connectAudio != null
-                            && System.currentTimeMillis() - lastAudioRequestAt > 5000) {
+                    long now = System.currentTimeMillis();
+                    if (callCount > 0) {
+                        hadCall = true;
+                        profileResetForIdle = false;
+                    }
+                    if (audio != lastAudioSeen) {
+                        lastAudioSeen = audio;
+                        audioChangedAt = now;
+                    }
+                    // 通话结束后若 audio 卡在 CONNECTING(1)，主动释放一次，避免下次通话永远不再请求音频
+                    if (callCount == 0 && audio != 0 && disconnectAudio != null
+                            && lastAudioResetAt < audioChangedAt) {
+                        lastAudioResetAt = now;
                         try {
-                            Object call = calls != null ? calls.get(0) : null;
-                            if (call != null) {
-                                Method callStateMethod = call.getClass().getMethod("getState");
-                                Object callState = callStateMethod.invoke(call);
-                                if (Integer.valueOf(0).equals(callState)) {
-                                    lastAudioRequestAt = System.currentTimeMillis();
-                                    Object result = connectAudio.invoke(p, target);
-                                    log("AUTO_AUDIO r=" + result);
-                                }
-                            }
+                            disconnectAudio.invoke(p, target);
+                            log("AUDIO_RESET calls=0 audio=" + audio);
                         } catch (Throwable error) {
-                            log("AUTO_AUDIO_FAIL " + error);
+                            log("AUDIO_RESET_FAIL " + error);
                         }
                     }
-                    boolean active = audio == 2 && callCount > 0;
+                    // HFP 音频状态可能卡在 CONNECTING(1)：通话中会继续尝试 connectAudio；
+                    // 通话结束后只触发一次 HFP 重连来复位状态机，避免反复断开。
+                    if (callCount == 0 && audio == 1 && hadCall && !profileResetForIdle
+                            && disconnect != null && now - audioChangedAt > 1500) {
+                        profileResetForIdle = true;
+                        hadCall = false;
+                        try {
+                            disconnect.invoke(p, target);
+                            log("PROFILE_RESET_ONCE audio=1 calls=0");
+                        } catch (Throwable error) {
+                            log("PROFILE_RESET_ONCE_FAIL " + error);
+                        }
+                    }
+                    boolean activeCall = false;
+                    if (callCount == 1 && calls != null) {
+                        try {
+                            Object call = calls.get(0);
+                            Method callStateMethod = call.getClass().getMethod("getState");
+                            Object callState = callStateMethod.invoke(call);
+                            activeCall = Integer.valueOf(0).equals(callState);
+                        } catch (Throwable error) {
+                            log("CALL_STATE_FAIL " + error);
+                        }
+                    }
+                    // Like a Bluetooth band, request the HFP audio path once a call is active.
+                    // audio=1 表示上一次 SCO 协商卡在 CONNECTING，超时后释放并重试。
+                    boolean canRequest = audio == 0 || (audio == 1 && now - audioChangedAt > 8000);
+                    if (activeCall && canRequest && connectAudio != null
+                            && now - lastAudioRequestAt > 5000) {
+                        boolean resetStuck = audio == 1 && disconnectAudio != null
+                                && lastAudioResetAt < audioChangedAt;
+                        lastAudioRequestAt = now;
+                        if (resetStuck) {
+                            lastAudioResetAt = now;
+                            try {
+                                disconnectAudio.invoke(p, target);
+                                log("AUDIO_STUCK_RESET audio=1");
+                            } catch (Throwable error) {
+                                log("AUDIO_STUCK_RESET_FAIL " + error);
+                            }
+                        } else {
+                            try {
+                                Object result = connectAudio.invoke(p, target);
+                                log("AUTO_AUDIO r=" + result + " audio=" + audio
+                                        + " record=" + recordMode);
+                            } catch (Throwable error) {
+                                log("AUTO_AUDIO_FAIL " + error);
+                            }
+                        }
+                    }
+                    boolean active = recordMode && audio == 2 && callCount > 0;
                     if (active != lastTrigger) {
                         setTrigger(active);
                         log("TRIGGER " + (active ? "ON" : "OFF")
-                                + " audio=" + audio + " calls=" + callCount);
+                                + " audio=" + audio + " calls=" + callCount
+                                + " record=" + recordMode);
                         lastTrigger = active;
                     } else if (audio != lastAudio || callCount != lastCalls) {
                         log("STATE audio=" + audio + " calls=" + callCount

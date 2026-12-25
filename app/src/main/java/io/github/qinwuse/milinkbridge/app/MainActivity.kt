@@ -185,7 +185,7 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             if (isFinishing || isDestroyed) return
             watchIo.execute {
-                val state = LinkGuard.queryConnectionState()
+                val state = LinkGuard.queryConnectionStateStable()
                 val rootAvailable = state != null || LinkGuard.hasRoot()
                 val name = if (rootAvailable) {
                     LinkGuard.queryWatchModel() ?: LinkGuard.queryWatchName()
@@ -195,7 +195,15 @@ class MainActivity : ComponentActivity() {
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
                     hasRoot = rootAvailable
-                    watchConnected = state != null && state.size > 1 && state[1]
+                    if (state != null && state.size > 1) {
+                        iphoneConnected = state[0]
+                        watchConnected = state[1]
+                        connectionStateKnown = true
+                    } else if (!rootAvailable) {
+                        iphoneConnected = false
+                        watchConnected = false
+                        connectionStateKnown = false
+                    }
                     watchDisplayName = name ?: "Apple Watch"
                     updateStatus()
                 }
@@ -248,6 +256,9 @@ class MainActivity : ComponentActivity() {
     private var watchFeatureEnabled by mutableStateOf(true)
     private var watchConnected by mutableStateOf(false)
     private var watchDisplayName by mutableStateOf("Apple Watch")
+    /** 实际 GATT 连接状态是否可用；不可用时回退到模块心跳 + 最近设备。 */
+    private var connectionStateKnown by mutableStateOf(false)
+    private var iphoneConnected by mutableStateOf(false)
     private var statusLevel by mutableStateOf(StatusLevel.ERROR)
     private var iphoneLevel by mutableStateOf(StatusLevel.ERROR)
     private var statusDetailFull by mutableStateOf("")
@@ -350,7 +361,8 @@ class MainActivity : ComponentActivity() {
         }
         // 守护脚本随配置重建，保证开关变化后立即生效。
         if (guardEnabled || guardWatch) LinkGuard.syncAsync(this)
-        if (iphoneCallRecord) LinkGuard.syncCallRecorderAsync(this)
+        // 通话守护始终尝试启动：自动录音关闭时仍用于协助 HFP 音频路由
+        LinkGuard.syncCallRecorderAsync(this)
         if (statusNotifEnabled) StatusNotificationService.start(this)
         loadData()
         // 每次启动应用时在后台静默检查更新；有新版本时再弹出提示
@@ -747,6 +759,8 @@ class MainActivity : ComponentActivity() {
         }
         val moduleActive = installed && heartbeat >= 0
                 && now - heartbeat <= BridgeContract.HEARTBEAT_FRESH_MS
+        var shownConnected = false
+        var shownName = ""
 
         if (!installed) {
             title = "未检测到小米互联服务"
@@ -765,21 +779,23 @@ class MainActivity : ComponentActivity() {
             statusLevel = StatusLevel.ERROR
             iphoneLevel = StatusLevel.ERROR
         } else {
-            // 模块已激活：顶部模块灯保持绿色
+            // 模块已激活：顶部模块灯保持绿色；有 root 时使用与通知栏相同的实际连接状态
             statusLevel = StatusLevel.OK
             line1 = "模块运行中"
-            if (!lastDevice.isNullOrEmpty()) {
+            shownConnected = if (connectionStateKnown) iphoneConnected else !lastDevice.isNullOrEmpty()
+            shownName = lastDevice ?: if (shownConnected) "iPhone" else ""
+            if (shownConnected) {
                 val age = if (lastNotif > 0) friendlyAge(now - lastNotif) else "暂无"
                 val ageText = if (lastNotif > 0) (if (age == "刚刚") "刚刚" else "${age}前") else "暂无"
-                title = "已连接 · $lastDevice"
+                title = "已连接 · $shownName"
                 detail = "模块运行中，iPhone通知正在同步"
                 line2 = ""
                 line3 = "更新时间：$ageText"
-                line4 = "$lastDevice · 正在同步通知"
+                line4 = "$shownName · 正在同步通知"
                 iphoneLevel = StatusLevel.OK
             } else {
                 title = "模块已激活 · iPhone未连接"
-                detail = "模块运行中，但尚未连接过iPhone\n请确认两台手机靠近、蓝牙已开启，并完成配对"
+                detail = "模块运行中，但当前未检测到iPhone连接\n请确认两台手机靠近、蓝牙已开启，并完成配对"
                 line2 = ""
                 line3 = "更新时间：暂无"
                 line4 = "iPhone未连接"
@@ -799,7 +815,7 @@ class MainActivity : ComponentActivity() {
         heroLine3 = line3
         heroLine4 = line4
         heroLine5 = line5
-        connectedIphoneName = if (moduleActive && !lastDevice.isNullOrEmpty()) lastDevice else ""
+        connectedIphoneName = if (moduleActive && shownConnected) shownName else ""
         statusDetailFull = "$title\n\n$detail"
     }
 

@@ -39,7 +39,7 @@ final class HfpClientHooks {
     private static final String CALL_RECORD_KEY = "milinkbridge_call_record_enabled";
     private static final int PROFILE_HEADSET_CLIENT = 16;
 
-    static final int HOOK_COUNT = 5;
+    static final int HOOK_COUNT = 6;
 
     private static volatile Context appContext;
     private static volatile long lastEnabledCheck;
@@ -199,11 +199,29 @@ final class HfpClientHooks {
             Log.e(TAG, "[hfp] hook Connected.enter failed", error);
         }
         try {
+            Class<?> connected = cl.loadClass(HFP_CONNECTED);
+            Class<?> machine = cl.loadClass(HFP_STATE_MACHINE);
             Class<?> disconnected = cl.loadClass(HFP_STATE_MACHINE + "$Disconnected");
+            Field discOuter = field(disconnected, "this$0");
+            Field audioState = field(machine, "mAudioState");
             Method enter = disconnected.getDeclaredMethod("enter");
             enter.setAccessible(true);
             module.hook(enter).intercept(chain -> {
                 Object result = chain.proceed();
+                try {
+                    // HFP 音频协商失败后 mAudioState 可能停在 CONNECTING(1)，
+                    // 断开重连时不会自动复位，下一次通话就再也无法请求 SCO。
+                    Object outer = discOuter.get(chain.getThisObject());
+                    if (outer != null) {
+                        int old = audioState.getInt(outer);
+                        if (old != 0) {
+                            audioState.setInt(outer, 0);
+                            Log.i(TAG, "[hfp] reset stale audio state=" + old);
+                        }
+                    }
+                } catch (Throwable error) {
+                    Log.w(TAG, "[hfp] reset audio state failed: " + error);
+                }
                 publishHfpState(false, 3000L);
                 return result;
             });

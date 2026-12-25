@@ -29,8 +29,7 @@ public class BootReceiver extends BroadcastReceiver {
                 || (LinkGuard.watchFeatureEnabled(context) && LinkGuard.watchEnabled(context))) {
             LinkGuard.syncAsync(context);
         }
-        if (LinkGuard.callRecordEnabled(context)) {
-            LinkGuard.syncCallRecorderAsync(context);
-        }
+        // 通话守护独立于自动录音：关闭录音时也要保持 HFP 接力与音频路由协助
+        LinkGuard.syncCallRecorderAsync(context);
     }
 }

@@ -53,7 +53,7 @@ public final class LinkGuard {
     private static final String CALL_STOP_FILE = "/data/local/tmp/milinkbridge_callrec.stop";
     private static final String CALL_CURRENT_FILE = "/data/local/tmp/milinkbridge_callrec.current";
     private static final String CALL_VERSION_FILE = "/data/local/tmp/milinkbridge_callrec.ver";
-    private static final String CALL_VERSION = "2";
+    private static final String CALL_VERSION = "3";
     private static final String CALL_LOG_FILE = "/data/local/tmp/milinkbridge_callrec.log";
     private static final String CALL_TRIGGER_FILE = "/data/local/tmp/milinkbridge_callrec.trigger";
     private static final String CALL_HFP_STOP_FILE = "/data/local/tmp/milinkbridge_hfp.stop";
@@ -197,41 +197,33 @@ public final class LinkGuard {
         });
     }
 
-    /** 按当前开关启动或停止 iPhone 通话自动录音守护。 */
+    /** 按当前开关启动或停止 iPhone 通话守护（自动录音关闭时仍保留音频路由协助）。 */
     public static void syncCallRecorderAsync(Context context) {
         if (context == null) return;
         Context app = context.getApplicationContext();
         IO.execute(() -> {
             try {
-                if (callRecordEnabled(app)) {
-                    // Do not restart an up-to-date daemon: opening the app in the
-                    // middle of a call must not split the ongoing recording.
-                    String currentApk = shQuote(app.getApplicationInfo().sourceDir);
-                    String state = runSu(String.join("\n",
-                            "if [ -f " + CALL_PID_FILE + " ]; then",
-                            "  P=$(cat " + CALL_PID_FILE + " 2>/dev/null)",
-                            "  if [ -n \"$P\" ] && kill -0 \"$P\" 2>/dev/null; then",
-                            "    V=$(cat " + CALL_VERSION_FILE + " 2>/dev/null | tr -d '\\r\\n ')",
-                            "    if [ \"$V\" = \"" + CALL_VERSION + "\" ] && [ -f " + currentApk + " ]; then",
-                            "      A=$(grep -m1 '^APK=' " + shQuote(new File(app.getFilesDir(), CALL_SCRIPT_FILE).getAbsolutePath()) + " 2>/dev/null | cut -d= -f2-)",
-                            "      if [ \"$A\" = " + currentApk + " ]; then echo MILINK_RUNNING; exit 0; fi",
-                            "    fi",
-                            "  fi",
-                            "fi",
-                            "echo MILINK_NEED",
-                            ""));
-                    if (state.contains("MILINK_RUNNING")) {
-                        Log.i(TAG, "[callrec] already running");
-                        return;
-                    }
-                    runSu(disableCallRecorderScript(app));
-                    File script = writeCallRecorderScript(app);
-                    String out = runSu(enableCallLauncher(script.getAbsolutePath()));
-                    Log.i(TAG, "[callrec] start ok=" + out.contains(MARKER_OK) + " " + out.trim());
-                } else {
-                    runSu(disableCallRecorderScript(app));
-                    Log.i(TAG, "[callrec] stopped");
+                String currentApk = shQuote(app.getApplicationInfo().sourceDir);
+                String expectedVersion = CALL_VERSION + "-" + (callRecordEnabled(app) ? "1" : "0");
+                String state = runSu(String.join("\n",
+                        "if [ -f " + CALL_PID_FILE + " ]; then",
+                        "  P=$(cat " + CALL_PID_FILE + " 2>/dev/null)",
+                        "  if [ -n \"$P\" ] && kill -0 \"$P\" 2>/dev/null; then",
+                        "    V=$(cat " + CALL_VERSION_FILE + " 2>/dev/null | tr -d '\\r\\n ')",
+                        "    A=$(grep -m1 '^APK=' " + shQuote(new File(app.getFilesDir(), CALL_SCRIPT_FILE).getAbsolutePath()) + " 2>/dev/null | cut -d= -f2-)",
+                        "    if [ \"$V\" = \"" + expectedVersion + "\" ] && [ \"$A\" = " + currentApk + " ]; then echo MILINK_RUNNING; exit 0; fi",
+                        "  fi",
+                        "fi",
+                        "echo MILINK_NEED",
+                        ""));
+                if (state.contains("MILINK_RUNNING")) {
+                    Log.i(TAG, "[callrec] already running mode=" + expectedVersion);
+                    return;
                 }
+                runSu(disableCallRecorderScript(app));
+                File script = writeCallRecorderScript(app);
+                String out = runSu(enableCallLauncher(script.getAbsolutePath()));
+                Log.i(TAG, "[callrec] start ok=" + out.contains(MARKER_OK) + " mode=" + expectedVersion + " " + out.trim());
             } catch (Throwable error) {
                 Log.w(TAG, "[callrec] sync failed: " + error, error);
             }
@@ -259,6 +251,47 @@ public final class LinkGuard {
         return out.contains("uid=0");
     }
 
+    private static volatile boolean[] stableConnectionState;
+    private static int stableIphoneMisses;
+    private static int stableWatchMisses;
+
+    /**
+     * 经过防抖的连接状态：连接恢复立即生效；断开需要连续两次检测不到才确认，
+     * 避免互联服务短时重注册 / GATT 抖动导致通知栏与 App 状态来回跳。
+     * 读取失败时沿用上一次确认状态，不把临时异常显示成断开。
+     */
+    public static synchronized boolean[] queryConnectionStateStable() {
+        boolean[] raw = queryConnectionState();
+        if (raw == null) {
+            return stableConnectionState == null ? null : stableConnectionState.clone();
+        }
+        if (stableConnectionState == null) {
+            stableConnectionState = raw.clone();
+            stableIphoneMisses = 0;
+            stableWatchMisses = 0;
+            return stableConnectionState.clone();
+        }
+        if (raw[0]) {
+            stableIphoneMisses = 0;
+            stableConnectionState[0] = true;
+        } else if (++stableIphoneMisses >= 2) {
+            stableConnectionState[0] = false;
+        }
+        if (raw[1]) {
+            stableWatchMisses = 0;
+            stableConnectionState[1] = true;
+        } else if (++stableWatchMisses >= 2) {
+            stableConnectionState[1] = false;
+        }
+        return stableConnectionState.clone();
+    }
+
+    public static synchronized void resetStableConnectionState() {
+        stableConnectionState = null;
+        stableIphoneMisses = 0;
+        stableWatchMisses = 0;
+    }
+
     /**
      * 通过 root 读取当前连接状态，返回 [iPhone 已连接, Apple Watch 已连接]；
      * 无 root 或读取失败时返回 null。
@@ -266,8 +299,8 @@ public final class LinkGuard {
     public static boolean[] queryConnectionState() {
         String script = String.join("\n",
                 "F=/data/local/tmp/milinkbridge_conn_$$.txt",
-                "dumpsys bluetooth_manager 2>/dev/null > \"$F\"",
-                "IC=$(grep -A3 'appName: com.milink.service' \"$F\" 2>/dev/null | grep -c 'Connection(connId')",
+                "dumpsys bluetooth_manager 2>/dev/null > \"$F\" || { rm -f \"$F\"; exit 1; }",
+                "IC=$(awk '/app_if:.*appName: com[.]milink[.]service/ {inm=1; next} /app_if:/ {inm=0} inm && /Connection\\(connId/ {c++} END{print c+0}' \"$F\" 2>/dev/null)",
                 "WC=$(grep 'L2CAP_LE' \"$F\" 2>/dev/null | grep 'STATE_CONNECTED' | grep -vc '00:00:00:00:00:00')",
                 "rm -f \"$F\"",
                 "[ -z \"$IC\" ] && IC=0",
@@ -412,9 +445,10 @@ public final class LinkGuard {
         String apk = app.getApplicationInfo().sourceDir;
         String outDir = new File(app.getFilesDir(), CALL_ARCHIVE_DIR).getAbsolutePath();
         String dataDir = app.getApplicationInfo().dataDir;
+        String recordMode = callRecordEnabled(app) ? "1" : "0";
         return String.join("\n",
                 "#!/system/bin/sh",
-                "# MiLink Bridge experimental iPhone call recorder + HFP relay",
+                "# MiLink Bridge iPhone call relay + optional recorder daemon",
                 "PIDFILE=" + CALL_PID_FILE,
                 "RECPIDFILE=" + CALL_CHILD_PID_FILE,
                 "STOPFILE=" + CALL_STOP_FILE,
@@ -426,12 +460,13 @@ public final class LinkGuard {
                 "APK=" + shQuote(apk),
                 "OUTDIR=" + shQuote(outDir),
                 "APP_DATA=" + shQuote(dataDir),
+                "RECORD=" + recordMode,
                 "if [ -f \"$PIDFILE\" ]; then",
                 "  OLD=$(cat \"$PIDFILE\" 2>/dev/null)",
                 "  if [ -n \"$OLD\" ] && kill -0 \"$OLD\" 2>/dev/null; then exit 0; fi",
                 "fi",
                 "echo $$ > \"$PIDFILE\"",
-                "echo " + CALL_VERSION + " > " + CALL_VERSION_FILE,
+                "echo " + CALL_VERSION + "-" + recordMode + " > " + CALL_VERSION_FILE,
                 "mkdir -p \"$OUTDIR\"",
                 "APPUID=$(stat -c %u \"$APP_DATA\" 2>/dev/null)",
                 "settings put global milinkbridge_call_record_enabled 1 >/dev/null 2>&1",
@@ -440,7 +475,7 @@ public final class LinkGuard {
                 "log() { echo \"$(date '+%m-%d %H:%M:%S') $1\" >> \"$LOG\"; }",
                 "is_rec() { [ -f \"$RECPIDFILE\" ] && RP=$(cat \"$RECPIDFILE\" 2>/dev/null) && [ -n \"$RP\" ] && kill -0 \"$RP\" 2>/dev/null; }",
                 "is_hfp() { [ -f \"$HFPPID\" ] && HP=$(cat \"$HFPPID\" 2>/dev/null) && [ -n \"$HP\" ] && kill -0 \"$HP\" 2>/dev/null; }",
-                "log \"通话录音守护启动\"",
+                "log \"通话守护启动 record=$RECORD\"",
                 "while true; do",
                 "  NOW=$(date +%s 2>/dev/null)",
                 "  [ -z \"$NOW\" ] && NOW=0",
@@ -449,11 +484,11 @@ public final class LinkGuard {
                 "    if [ $((NOW - HFPSTART)) -ge 5 ]; then",
                 "      HFPSTART=$NOW",
                 "      rm -f \"$HFPPID\" \"$HFPSTOP\"",
-                "      CLASSPATH=\"$APK\" /system/bin/su 2000 -c \"CLASSPATH='$APK' /system/bin/app_process /system/bin --nice-name=mlb_hfp io.github.qinwuse.milinkbridge.app.HfpRelayMain\" >> \"$LOG\" 2>&1 &",
-                "      log \"通话接力启动\"",
+                "      CLASSPATH=\"$APK\" /system/bin/su 2000 -c \"CLASSPATH='$APK' /system/bin/app_process /system/bin --nice-name=mlb_hfp io.github.qinwuse.milinkbridge.app.HfpRelayMain $RECORD\" >> \"$LOG\" 2>&1 &",
+                "      log \"通话接力启动 record=$RECORD\"",
                 "    fi",
                 "  fi",
-                "  if [ -f \"$TRIGGER\" ] && is_hfp; then",
+                "  if [ -f \"$TRIGGER\" ] && is_hfp && [ \"$RECORD\" = \"1\" ]; then",
                 "    if ! is_rec; then",
                 "      TS=$(date +%Y%m%d_%H%M%S)",
                 "      OUT=\"$OUTDIR/iPhoneCall_${TS}.wav\"",
@@ -564,6 +599,8 @@ public final class LinkGuard {
                 "PIDFILE=" + PID_FILE,
                 "LOG=" + LOG_FILE,
                 "BTFILE=/data/local/tmp/milinkbridge_bt.txt",
+                "APK=" + shQuote(app.getApplicationInfo().sourceDir),
+                "CALLGRACE=120",
                 "INTERVALI=" + iphoneIntervalSeconds,
                 "INTERVALW=" + watchIntervalSeconds,
                 "TICK_SLEEP=" + tickSeconds,
@@ -588,6 +625,8 @@ public final class LinkGuard {
                 "WNEXT=0",
                 "INEXTCHECK=0",
                 "WNEXTCHECK=0",
+                "CALLSTATE=0",
+                "LASTCALL=0",
                 // -1 = 启动时尚未确认状态；0 = 已连接；1 = 已断开
                 "ILOST=-1",
                 "WLOST=-1",
@@ -599,7 +638,26 @@ public final class LinkGuard {
                 "notify() { R=$(am broadcast --receiver-foreground --include-stopped-packages -a io.github.qinwuse.milinkbridge.action.GUARD_NOTIFY -n io.github.qinwuse.milinkbridge/.app.GuardNotifyReceiver --es text \"$1\" 2>&1); if echo \"$R\" | grep -qiE 'Error|Exception|denial'; then log \"通知发送失败: $1 $(echo \\\"$R\\\" | tr '\\n' ' ' | cut -c1-120)\"; else log \"通知已广播: $1\"; fi; }",
                 "log \"守护启动 iphone_interval=${INTERVALI}s watch_interval=${INTERVALW}s iphone=$IPHONE watch=$WATCH\"",
                 "refresh_bt() { dumpsys bluetooth_manager 2>/dev/null > \"$BTFILE\"; }",
-                "iphone_conn() { grep -A3 'appName: com.milink.service' \"$BTFILE\" 2>/dev/null | grep -c 'Connection(connId'; }",
+                "iphone_conn() { awk '/app_if:.*appName: com[.]milink[.]service/ {inm=1; next} /app_if:/ {inm=0} inm && /Connection\\(connId/ {c++} END{print c+0}' \"$BTFILE\" 2>/dev/null; }",
+                "iphone_mac() { awk '/^  Bonded devices:/ {inb=1; next} inb && /^  [^ ]/ {inb=0} inb && /^    [^ ]+\\(/ {mac=$1; sub(/\\(.*/, \"\", mac); next} inb && /0000111f/ && mac != \"\" {print mac; exit}' \"$BTFILE\" 2>/dev/null; }",
+                "call_active() {",
+                "  CS=$(dumpsys telephony.registry 2>/dev/null | grep -m1 'mCallState=' | tr -dc '0-9')",
+                "  if [ -n \"$CS\" ] && [ \"$CS\" != \"0\" ]; then return 0; fi",
+                "  if [ \"$IPHONE\" = \"1\" ]; then",
+                "    HFP=$(dumpsys bluetooth_manager 2>/dev/null | sed -n '/Profile: HeadsetClientService/,/^Profile: /p' | awk '/^    mCalls:/ {line=$0; sub(/^    mCalls:[ ]*/, \"\", line); if (length(line)>0) found=1; inCalls=1; next} /^    [A-Za-z]/ {inCalls=0} inCalls && NF {found=1} END{print found+0}')",
+                "    if [ -n \"$HFP\" ] && [ \"$HFP\" -gt 0 ]; then return 0; fi",
+                "  fi",
+                "  return 1",
+                "}",
+                "wake_ble() {",
+                "  MAC=$(iphone_mac)",
+                "  case \"$MAC\" in [0-9A-Fa-f][0-9A-Fa-f]:*) ;; *) MAC=\"-\";; esac",
+                "  BPID=/data/local/tmp/milinkbridge_ble.pid",
+                "  if [ -f \"$BPID\" ]; then BP=$(cat \"$BPID\" 2>/dev/null); if [ -n \"$BP\" ] && kill -0 \"$BP\" 2>/dev/null; then return 0; fi; fi",
+                "  CLASSPATH=\"$APK\" /system/bin/su 2000 -c \"CLASSPATH='$APK' /system/bin/app_process /system/bin --nice-name=mlb_ble io.github.qinwuse.milinkbridge.app.BleRelayMain '$MAC' 20000\" >> \"$LOG\" 2>&1 &",
+                "  log \"辅助蓝牙回连已启动 mac=$MAC\"",
+                "  return 0",
+                "}",
                 "watch_conn() { grep 'L2CAP_LE' \"$BTFILE\" 2>/dev/null | grep 'STATE_CONNECTED' | grep -vc '00:00:00:00:00:00'; }",
                 "recover() {",
                 "  T=\"$1\"",
@@ -609,12 +667,25 @@ public final class LinkGuard {
                 "  cmd appops set com.milink.service RUN_IN_BACKGROUND allow >/dev/null 2>&1",
                 "  cmd appops set com.milink.service RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1",
                 "  am set-standby-bucket com.milink.service active >/dev/null 2>&1",
+                "  if [ \"$T\" = \"iPhone\" ] && [ \"$RESTART\" = \"1\" ]; then",
+                "    log \"阶段1 唤醒iPhone蓝牙辅助连接 ($T)\"",
+                "    wake_ble",
+                "    sleep 5",
+                "    refresh_bt",
+                "    ICONN_R=$(iphone_conn); [ -z \"$ICONN_R\" ] && ICONN_R=0",
+                "    if [ \"$ICONN_R\" -gt 0 ]; then",
+                "      log \"$T辅助回连成功\"",
+                "      echo 0",
+                "      return",
+                "    fi",
+                "  fi",
                 "  if [ \"$RESTART\" = \"1\" ]; then",
                 "    log \"阶段2 重启互联服务 ($T)\"",
                 "    am force-stop com.milink.service >/dev/null 2>&1",
                 "    sleep 2",
                 "    monkey -p com.milink.service -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1",
                 "    am start -a android.intent.action.MAIN -p com.milink.service >/dev/null 2>&1",
+                "    if [ \"$T\" = \"iPhone\" ]; then wake_ble; fi",
                 "  fi",
                 "  if [ \"$BTTOGGLE\" = \"1\" ]; then",
                 "    log \"阶段3 关开蓝牙 ($T)\"",
@@ -628,8 +699,13 @@ public final class LinkGuard {
                 "while true; do",
                 "  NOW=$(date +%s)",
                 "  if [ \"$PAUSECALL\" = \"1\" ]; then",
-                "    CS=$(dumpsys telephony.registry 2>/dev/null | grep -m1 'mCallState=' | tr -dc '0-9')",
-                "    if [ -n \"$CS\" ] && [ \"$CS\" != \"0\" ]; then sleep \"$TICK_SLEEP\"; continue; fi",
+                "    if call_active; then",
+                "      LASTCALL=$NOW",
+                "      if [ \"$CALLSTATE\" != \"1\" ]; then CALLSTATE=1; log \"检测到通话中，暂缓连接检测与恢复\"; fi",
+                "      sleep \"$TICK_SLEEP\"; continue",
+                "    fi",
+                "    if [ \"$CALLSTATE\" = \"1\" ]; then CALLSTATE=0; log \"通话结束，${CALLGRACE}秒后恢复连接检测\"; fi",
+                "    if [ \"$LASTCALL\" != \"0\" ] && [ $((NOW - LASTCALL)) -lt \"$CALLGRACE\" ]; then sleep \"$TICK_SLEEP\"; continue; fi",
                 "  fi",
                 "  if [ \"$IPHONE\" = \"1\" ] || [ \"$WATCH\" = \"1\" ]; then",
                 "    BON=$(settings get global bluetooth_on 2>/dev/null)",

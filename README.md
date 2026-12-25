@@ -1,10 +1,10 @@
-# MiLink Bridge
+﻿# MiLink Bridge
 
 把 iPhone 的通知映射到小米手机通知栏的 LSPosed 模块，解除小米澎湃互联官方的应用白名单限制，并提供 iPhone 通话接力、通话自动录音、iPhone 短信同步、iPhone / Apple Watch 独立连接守护与 HyperOS 风格管理界面，面向 HyperOS 4 / Android 14+。
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-1.1.1-blue)
+![Version](https://img.shields.io/badge/version-1.1.2-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
@@ -125,7 +125,7 @@ Hook 按作用域与进程拆分：
 3. **应用开关、历史与测试通知**（`com.milink.service.persistent`）：Hook `NotificationPresenter#handleNotification(NotificationData)`，展示前通过本地 ContentProvider 查询该应用的开关，决定放行或拦截，并把每条通知写入私有 SQLite；同一进程内注册广播接收器，接收应用发来的「发送测试通知」请求并直接构造一条 iPhone 通知展示。
 4. **小米 → iPhone 外发**（`com.milink.crossdeviceservice`）：Hook `listener.handle.NotificationHandler#isDeviceSupported`，对 iPhone 目标强制放行并排除自身通知防止回环；云端订阅校验仍会拒绝白名单外包名，属于已知限制。
 5. **折叠内屏互通**（`com.xiaomi.mirror`，需手动勾选作用域）：仅在开启开关且命中 MIX Flip 设备时生效，其余情况下不装载任何逻辑。
-6. **iPhone 通话接力与自动录音**（`com.android.bluetooth`，需手动勾选作用域）：启用 HFP Client（Hands-Free）角色连接 iPhone，支持 iPhone 来电亮屏、通话音频切到小米，并在通话经小米音频时由 Root 侧录音守护录制双方声音；未开启自动录音时不运行录音守护。
+6. **iPhone 通话接力与自动录音**（`com.android.bluetooth`，需手动勾选作用域）：启用 HFP Client（Hands-Free）角色连接 iPhone，支持 iPhone 来电亮屏、通话音频切到小米，并在通话经小米音频时由 Root 侧录音守护录制双方声音；通话守护始终运行以协助 HFP 音频路由，未开启自动录音时仅不写入录音文件。
 7. **拨号线路选择**（`com.android.contacts`，需手动勾选作用域）：在系统拨号页左上角注入当前拨号线路按钮，动态列出本机 SIM 卡与 iPhone 线路，通过澎湃OS风格弹窗切换拨出方式。
 8. **iPhone 短信列表入口**（`com.android.mms`，需手动勾选作用域）：在系统「信息」会话列表注入「来自iPhone的消息」入口，与「通知类消息」并列，集中展示已写入系统短信的 iPhone 短信。
 
@@ -169,7 +169,7 @@ Hook 按作用域与进程拆分：
 
 ### 主界面
 
-- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.1.1 (0038)`），滚动时渐进模糊下方内容。状态卡片依次显示「模块运行中」（绿色指示灯）、更新时间、「iPhone 型号 · 正在同步通知」（未连接时显示「iPhone未连接」并整行标红）、「Apple Watch 型号 · 正在同步通知 / 未连接」；关闭 Apple Watch 功能后不再显示手表行。
+- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.1.2 (0039)`），滚动时渐进模糊下方内容。状态卡片依次显示「模块运行中」（绿色指示灯）、更新时间、「iPhone 型号 · 正在同步通知」（未连接时显示「iPhone未连接」并整行标红）、「Apple Watch 型号 · 正在同步通知 / 未连接」；关闭 Apple Watch 功能后不再显示手表行。
 - **悬浮 Dock 栏**：柔光玻璃材质的悬浮导航，分为「模块设置」「手表连接」「应用开关」「通知历史」四个等宽标签，图标在上、文字在下；滑块可按住左右拖动切换，也可直接点按。打开应用默认停在「模块设置」。竖屏时悬浮在屏幕底部，横屏时自动停靠到屏幕左侧并变为竖排。
 - **模块设置**：分为「通知与设备」「连接与保活」「通话与短信」「外观与图标」四组，高级与关于项保持独立；「手动拉取图标」直接接在「外观与图标」下方，「折叠屏桌面」单独成卡。
 - **应用开关与通知历史**：顶部使用小米互联服务内置 iPhone 图标的同步卡片，显示同步状态、当前 iPhone 型号以及今日同步 / 记录应用 / 已拦截统计。
@@ -323,6 +323,14 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 
 **Q：通话结束后没有录音文件？**
 - 确认已开启「iPhone通话自动录音」、授予 Root，并在 LSPosed 中勾选「蓝牙（com.android.bluetooth）」作用域后重启手机；同时确认通话音频已切到小米手机（全程使用 iPhone 听筒时无法录制双方声音）。录音保存在「音乐/MiLinkBridge通话录音」。
+- v1.1.2 起通话守护会自动避开 iPhone 来电/去电期间并协助把 HFP 音频请求到小米手机；如果 iPhone 端没有自动切换音频，可在 iPhone 通话界面的「音频」列表里手动选择小米手机。
+- 如果通话后小米互联服务断开、消息不同步，模块会在通话结束后自动等待并尝试通过 BLE 辅助回连恢复；仍无法恢复时可导出诊断日志排查。
+
+**Q：状态卡片显示已连接，但通知栏常驻通知显示 iPhone 未连接？**
+- v1.1.2 起 App 首页与常驻通知使用同一套带防抖的连接检测：蓝牙 GATT 短暂重注册不会立刻被判为未连接，单次查询失败也会沿用上次稳定状态，两者不会再出现长期不一致。
+
+**Q：iPhone 来电或去电时，小米互联服务断开后无法自动恢复、必须去 iPhone 上手动重连？**
+- v1.1.2 起通话期间暂停连接守护，通话结束后保留 120 秒宽限期，避免在通话中误杀互联服务；检测到断开后会先通过辅助 BLE 连接唤醒 iPhone 回连，未恢复才重启互联服务。若仍偶发，请导出诊断日志。
 
 **Q：系统「信息」里没有「来自iPhone的消息」入口？**
 - 确认 LSPosed 中已勾选「信息（com.android.mms）」作用域并重启手机，并在「模块设置 › 通话与短信」中开启「同步iPhone短信到系统短信」；也可以点击「测试iPhone短信入库」验证入口是否正常。
@@ -350,7 +358,7 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 **Q：连接或断开时没有通知、常驻通知会消失，或通知去重没有效果？**
 - v1.1.1 已修复 HyperOS Greezer 冻结应用时丢弃连接状态改变通知的问题；如仍遇到，可在「模块设置 › 反馈诊断日志」点击导出，把生成的 zip 发给作者排查。
 - 日志会同时保存到「下载/MiLinkBridge/MiLinkBridge-log-日期时间.zip」，可直接通过系统分享面板发送到 GitHub、微信或邮箱；也可以在 [GitHub Issues](https://github.com/QinWuse/MiLinkBridge/issues) 新建问题并上传附件。
-- 建议在问题复现后 5 分钟内导出；压缩包包含连接守护日志、模块相关 logcat、通知渠道与常驻服务状态、去重指纹库大小等，不含通知正文、短信正文或联系人。
+- 建议在问题复现后 5 分钟内导出；压缩包包含连接守护日志、通话守护与录音日志（`callrec_log.txt`）、模块相关 logcat、通知渠道与常驻服务状态、去重指纹库大小等，不含通知正文、短信正文或联系人。
 **Q：状态卡片显示模块未激活？**
 - 模块心跳由 Hook 进程每 30 秒写入一次，刚启用或刚重启后需等待片刻；若一直未激活，检查 LSPosed 作用域与模块是否真正加载到 `com.milink.service`。
 
@@ -374,6 +382,7 @@ MiLinkBridge/
 │       │   │   ├── RootKeepAlive.java           后台保活模式、Root 守护脚本
 │       │   │   ├── LinkGuard.java               iPhone / Apple Watch 连接守护与通话录音守护
 │       │   │   ├── HfpRelayMain.java            iPhone HFP 通话接力守护
+│       │   │   ├── BleRelayMain.java            BLE 辅助回连助手（通话或断连后唤醒 iPhone 回连）
 │       │   │   ├── CallRecorderMain.java        Root 侧通话录音进程
 │       │   │   ├── CallRecordReceiver.java      录音完成后的保存与广播
 │       │   │   ├── SmsInboxWriter.java          iPhone 短信写入系统短信
