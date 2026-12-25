@@ -7,6 +7,7 @@ import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
 import io.github.qinwuse.milinkbridge.data.BridgeContract;
+import io.github.qinwuse.milinkbridge.icon.IconStore;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -284,6 +285,13 @@ final class ObserveHooks {
                         + (force && !Boolean.TRUE.equals(result) ? " -> forced=true" : "")
                         + " deviceId=" + safe(chain.getArg(0))
                         + " appIdentifier=" + safe(chain.getArg(1)));
+                Object appArg = chain.getArg(1);
+                if (Boolean.TRUE.equals(result) && appArg instanceof String appId
+                        && !appId.isEmpty()) {
+                    Context context = BridgeClient.peekContext();
+                    if (context == null) context = currentApplicationContext();
+                    prefetchAppIcon(context, appId);
+                }
                 if (force) return Boolean.TRUE;
             } catch (Throwable error) {
                 Log.w(TAG, "[IN-subscribed] log failed", error);
@@ -381,6 +389,7 @@ final class ObserveHooks {
                 }
                 return null;
             }
+            if (context != null) prefetchAppIcon(context, appId);
 
             boolean debugRepush = context != null && BridgeClient.isDebugRepushEnabled(context);
             boolean dedupActive = context != null && BridgeClient.isDedupEnabled(context)
@@ -478,6 +487,18 @@ final class ObserveHooks {
         } catch (Throwable error) {
             Log.e(TAG, "[hook-fail] IN-alias -> " + SOURCE_DEVICE_INFO + "#deviceName : " + error, error);
             return false;
+        }
+    }
+
+    /** Starts an icon prefetch as early as the iOS bundle id is known. */
+    private static void prefetchAppIcon(Context context, String appId) {
+        if (context == null || appId == null || appId.isEmpty()) return;
+        try {
+            if (BridgeConfig.ENABLE_ICON_SYNC && BridgeClient.isAutoIconEnabled(context)) {
+                IconStore.prefetchAutoAsync(context, appId);
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "[icon] prefetch request failed for " + appId + ": " + error);
         }
     }
 

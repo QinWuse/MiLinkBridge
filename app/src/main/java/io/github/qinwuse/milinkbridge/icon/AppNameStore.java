@@ -73,16 +73,17 @@ public final class AppNameStore {
 
     /**
      * Looks up the iOS bundle id in the App Store and caches the short app name.
-     * Tries the preferred region first, then CN and US stores. Returns the name
-     * when found, or null when the bundle id has no public App Store entry.
+     * Tries the preferred region first, then every remaining region in the
+     * configured App Store priority order. Returns the name when found, or null
+     * when the bundle id has no public App Store entry.
      */
     public static String fetchAndCache(Context context, String appId, String preferredRegion) {
         if (context == null || appId == null || appId.isEmpty()) return null;
         Set<String> regions = new LinkedHashSet<>();
         String preferred = IconStore.normalizeRegion(preferredRegion);
         regions.add(preferred);
-        regions.add("cn");
-        regions.add("us");
+        regions.addAll(IconStore.getPreferredRegions());
+        int consecutiveNetworkErrors = 0;
         for (String region : regions) {
             try {
                 String name = lookup(appId, region);
@@ -94,8 +95,11 @@ public final class AppNameStore {
                     Log.i(TAG, "[name] " + appId + " -> " + name + " (" + region + ")");
                     return name;
                 }
+                consecutiveNetworkErrors = 0;
             } catch (Throwable error) {
+                consecutiveNetworkErrors++;
                 Log.w(TAG, "[name] lookup failed for " + appId + " (" + region + "): " + error);
+                if (consecutiveNetworkErrors >= 2) break;
             }
         }
         return null;

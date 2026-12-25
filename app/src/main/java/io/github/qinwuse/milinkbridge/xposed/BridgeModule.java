@@ -27,6 +27,7 @@ public final class BridgeModule extends XposedModule {
     private static final String TAG = "MiLinkBridge";
     private static final String TARGET_PACKAGE = "com.milink.service";
     private static final String MIRROR_PACKAGE = "com.xiaomi.mirror";
+    private static final String MCS_PACKAGE = "com.xiaomi.mi_connect_service";
     private static final String BLUETOOTH_PACKAGE = "com.android.bluetooth";
     private static final String CONTACTS_PACKAGE = "com.android.contacts";
     private static final String MMS_PACKAGE = "com.android.mms";
@@ -48,6 +49,17 @@ public final class BridgeModule extends XposedModule {
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
         try {
             if (!param.isFirstPackage()) return;
+            if (MCS_PACKAGE.equals(param.getPackageName())) {
+                // Pad support: advertise the tablet as a phone so the iPhone
+                // Interconnectivity app exposes the notification-sync entries.
+                int installed = TabletSpoofHooks.install(this, param.getDefaultClassLoader());
+                Log.i(TAG, "mcs module loaded: process=" + Application.getProcessName()
+                        + ", hooks=" + (installed < 0
+                        ? "deferred"
+                        : installed + "/" + TabletSpoofHooks.HOOK_COUNT)
+                        + ", version=" + BuildConfig.VERSION_NAME);
+                return;
+            }
             if (MIRROR_PACKAGE.equals(param.getPackageName())) {
                 int installed = FlipMirrorHooks.install(this, param.getDefaultClassLoader());
                 Log.i(TAG, "mirror module loaded: process=" + Application.getProcessName()

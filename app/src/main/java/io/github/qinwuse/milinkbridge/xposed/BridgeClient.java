@@ -8,6 +8,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import io.github.qinwuse.milinkbridge.data.BridgeContract;
+import io.github.qinwuse.milinkbridge.icon.IconStore;
 
 import org.json.JSONObject;
 
@@ -40,12 +41,16 @@ final class BridgeClient {
 
     private static volatile Map<String, Boolean> appSwitches;
     private static volatile String appStoreRegion = BridgeContract.DEFAULT_REGION;
+    private static volatile List<String> appStoreRegions = IconStore.defaultRegions();
     private static volatile boolean dedupEnabled = true;
     private static volatile boolean debugRepushEnabled = false;
     private static volatile boolean autoIconEnabled = true;
     private static volatile String fromName = "";
     private static volatile boolean flipAutoInnerEnabled = false;
+    private static volatile boolean tabletSpoofEnabled = false;
     private static volatile boolean smsSyncEnabled = true;
+    private static volatile boolean dialerIphoneSelectorEnabled = true;
+    private static volatile String defaultDialRoute = "";
     private static volatile long configLoadedAt;
     private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
 
@@ -133,10 +138,16 @@ final class BridgeClient {
         });
     }
 
-    /** App Store country code chosen in the companion app (defaults to cn). */
+    /** First App Store country code in the priority list (defaults to cn). */
     static String getRegion() {
         String value = appStoreRegion;
         return value == null || value.isEmpty() ? BridgeContract.DEFAULT_REGION : value;
+    }
+
+    /** Ordered App Store region priority list for automatic icon downloads. */
+    static List<String> getRegions() {
+        List<String> regions = appStoreRegions;
+        return regions == null || regions.isEmpty() ? IconStore.defaultRegions() : regions;
     }
 
     /** Whether notification deduplication is enabled in the companion app (defaults to true). */
@@ -180,6 +191,24 @@ final class BridgeClient {
     static boolean isSmsSyncEnabled(Context context) {
         refreshConfigIfStale(context);
         return smsSyncEnabled;
+    }
+
+    /** Whether the Phone app should show the top-left iPhone/SIM route selector (default true). */
+    static boolean isDialerIphoneSelectorEnabled(Context context) {
+        refreshConfigIfStale(context);
+        return dialerIphoneSelectorEnabled;
+    }
+
+    /** Configured default dial route; empty means not explicitly set (legacy/auto). */
+    static String getDefaultDialRoute(Context context) {
+        refreshConfigIfStale(context);
+        String value = defaultDialRoute;
+        return value == null ? "" : value;
+    }
+
+    /** Forces a synchronous config reload after the caller updates the provider. */
+    static void reloadConfig(Context context) {
+        if (context != null) loadConfigSync(context);
     }
 
     /** Queues an incoming iPhone SMS for insertion into the system inbox. */
@@ -243,6 +272,19 @@ final class BridgeClient {
             return false;
         }
         return value == null || value;
+    }
+
+    /** Returns whether the Xiaomi tablet should advertise itself as a phone. */
+    static boolean isTabletSpoofEnabled(Context context) {
+        if (context == null) return tabletSpoofEnabled;
+        Map<String, Boolean> map = appSwitches;
+        long now = SystemClock.elapsedRealtime();
+        if (map == null) {
+            loadConfigSync(context);
+        } else if (now - configLoadedAt > CONFIG_TTL_MS) {
+            refreshAsync(context);
+        }
+        return tabletSpoofEnabled;
     }
 
     /** Snapshot of a notification posted natively on the Xiaomi phone. */
@@ -377,14 +419,21 @@ final class BridgeClient {
         if (json == null || json.isEmpty()) return map;
         try {
             JSONObject root = new JSONObject(json);
-            String region = root.optString(BridgeContract.KEY_REGION, BridgeContract.DEFAULT_REGION);
-            appStoreRegion = io.github.qinwuse.milinkbridge.icon.IconStore.normalizeRegion(region);
+            List<String> regions = IconStore.regionsFromConfig(root);
+            appStoreRegions = regions;
+            appStoreRegion = regions.isEmpty()
+                    ? BridgeContract.DEFAULT_REGION
+                    : regions.get(0);
+            IconStore.setPreferredRegions(regions);
             dedupEnabled = root.optBoolean(BridgeContract.KEY_DEDUP, true);
             debugRepushEnabled = root.optBoolean(BridgeContract.KEY_DEBUG_REPUSH, false);
             autoIconEnabled = root.optBoolean(BridgeContract.KEY_AUTO_ICON, true);
             fromName = root.optString(BridgeContract.KEY_FROM_NAME, "").trim();
             flipAutoInnerEnabled = root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false);
+            tabletSpoofEnabled = root.optBoolean(BridgeContract.KEY_TABLET_SPOOF, false);
             smsSyncEnabled = root.optBoolean(BridgeContract.KEY_SMS_SYNC, true);
+            dialerIphoneSelectorEnabled = root.optBoolean(BridgeContract.KEY_DIALER_IPHONE_SELECTOR, true);
+            defaultDialRoute = root.optString(BridgeContract.KEY_DEFAULT_DIAL_ROUTE, "").trim();
             JSONObject apps = root.optJSONObject(BridgeContract.KEY_APPS);
             if (apps == null) return map;
             Iterator<String> keys = apps.keys();

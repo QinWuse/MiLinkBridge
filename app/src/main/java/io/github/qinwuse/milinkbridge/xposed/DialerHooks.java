@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ComponentName;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -43,6 +44,7 @@ import java.util.List;
 
 import io.github.libxposed.api.XposedModule;
 import io.github.qinwuse.milinkbridge.data.BridgeContract;
+import org.json.JSONObject;
 
 /**
  * Adds a route selector next to Xiaomi's dial button and dials directly through
@@ -112,6 +114,7 @@ final class DialerHooks {
     private static boolean handleDial(Object fragment) throws Exception {
         Context context = fragmentContext(fragment);
         if (context == null) return false;
+        if (!BridgeClient.isDialerIphoneSelectorEnabled(context)) return false;
         String number = dialedNumber(fragment);
         if (number == null || number.trim().isEmpty()) return false;
         String trimmed = number.trim();
@@ -205,6 +208,10 @@ final class DialerHooks {
         Context context = fragmentContext(fragment);
         if (!(context instanceof Activity)) return;
         Activity activity = (Activity) context;
+        if (!BridgeClient.isDialerIphoneSelectorEnabled(context)) {
+            removeRouteButton(activity);
+            return;
+        }
         int barContainerId = context.getResources()
                 .getIdentifier("action_bar_container", "id", CONTACTS_PKG);
         int actionBarId = context.getResources()
@@ -232,6 +239,17 @@ final class DialerHooks {
         container.addView(button, lp);
         alignRouteButton(context, container, actionBar, button);
         updateRouteButton(context, button, fragment);
+    }
+
+    private static void removeRouteButton(Activity activity) {
+        try {
+            View existing = activity.getWindow().getDecorView().findViewWithTag(ROUTE_TAG);
+            if (existing != null && existing.getParent() instanceof ViewGroup) {
+                ((ViewGroup) existing.getParent()).removeView(existing);
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "remove route button failed: " + error);
+        }
     }
 
     private static void alignRouteButton(Context context, View container,
@@ -421,7 +439,7 @@ final class DialerHooks {
             option.addView(check);
 
             option.setOnClickListener(v -> {
-                saveRoute(activity, values.get(index));
+                saveDefaultRoute(activity, values.get(index));
                 dialog.dismiss();
                 ensureRouteUi(fragment);
             });
@@ -552,17 +570,53 @@ final class DialerHooks {
     }
 
     private static String resolveRoute(Context context, List<SimOption> sims, boolean iphoneReady) {
+        // The module settings and the Phone app selector share one route value in
+        // the bridge config. Fall back to the old Contacts-local preference when
+        // the config has not been written yet (upgrade compatibility).
+        String configured = BridgeClient.getDefaultDialRoute(context);
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String saved = prefs.getString(PREF_ROUTE, null);
+        String saved = configured.isEmpty() ? prefs.getString(PREF_ROUTE, null) : configured;
         if (ROUTE_IPHONE.equals(saved)) return ROUTE_IPHONE;
         if (saved != null && saved.startsWith(ROUTE_SIM_PREFIX)) {
-            int slot = parseSimSlot(saved);
-            for (SimOption sim : sims) {
-                if (sim.slot == slot) return saved;
+            if ("sim:auto".equals(saved)) {
+                if (!sims.isEmpty()) return ROUTE_SIM_PREFIX + sims.get(0).slot;
+            } else {
+                int slot = parseSimSlot(saved);
+                for (SimOption sim : sims) {
+                    if (sim.slot == slot) return saved;
+                }
             }
+            if (!sims.isEmpty()) return ROUTE_SIM_PREFIX + sims.get(0).slot;
+            return ROUTE_IPHONE;
         }
+        // "auto" / unset: prefer iPhone, otherwise use the first inserted SIM.
         if (iphoneReady || sims.isEmpty()) return ROUTE_IPHONE;
         return ROUTE_SIM_PREFIX + sims.get(0).slot;
+    }
+
+    private static void saveDefaultRoute(Context context, String route) {
+        saveRoute(context, route);
+        try {
+            JSONObject root = null;
+            try (Cursor cursor = context.getContentResolver().query(
+                    BridgeContract.URI_CONFIG, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int index = cursor.getColumnIndex(BridgeContract.COL_JSON);
+                    if (index >= 0) {
+                        String json = cursor.getString(index);
+                        if (json != null && !json.isEmpty()) root = new JSONObject(json);
+                    }
+                }
+            }
+            if (root == null) root = new JSONObject();
+            root.put(BridgeContract.KEY_DEFAULT_DIAL_ROUTE, route);
+            ContentValues values = new ContentValues();
+            values.put(BridgeContract.COL_JSON, root.toString());
+            context.getContentResolver().update(BridgeContract.URI_CONFIG, values, null, null);
+        } catch (Throwable error) {
+            Log.w(TAG, "save dial route to config failed: " + error);
+        }
+        BridgeClient.reloadConfig(context);
     }
 
     private static void saveRoute(Context context, String route) {

@@ -11,7 +11,11 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -337,6 +341,51 @@ public final class LinkGuard {
         if (line.contains("com.android.phone")) return "本机SIM卡";
         if (line.contains("null")) return "未设置";
         return "未知";
+    }
+
+    /**
+     * 通过 root 读取已插入 SIM 卡的槽位与显示名称，返回 "slot|name" 列表。
+     * 读不到时返回空列表，由调用方回退为通用的「本机SIM卡」选项。
+     */
+    public static List<String> queryActiveSimSlots() {
+        List<String> result = new ArrayList<>();
+        try {
+            String raw = runSu("content query --uri content://telephony/siminfo "
+                    + "--projection slot_index:display_name:name 2>/dev/null");
+            if (raw == null || raw.trim().isEmpty() || "NO_SU".equals(raw.trim())
+                    || "TIMEOUT".equals(raw.trim())) {
+                return result;
+            }
+            TreeMap<Integer, String> slots = new TreeMap<>();
+            Pattern slotPattern = Pattern.compile("slot_index=(\\d+)");
+            Pattern displayPattern = Pattern.compile("display_name=([^,}\\n]*)");
+            Pattern namePattern = Pattern.compile("(?:^|,\\s*)name=([^,}\\n]*)");
+            for (String line : raw.split("\n")) {
+                Matcher slotMatcher = slotPattern.matcher(line);
+                if (!slotMatcher.find()) continue;
+                int slot;
+                try {
+                    slot = Integer.parseInt(slotMatcher.group(1));
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                String label = "";
+                Matcher displayMatcher = displayPattern.matcher(line);
+                if (displayMatcher.find()) label = displayMatcher.group(1).trim();
+                if (label.isEmpty()) {
+                    Matcher nameMatcher = namePattern.matcher(line);
+                    if (nameMatcher.find()) label = nameMatcher.group(1).trim();
+                }
+                if ("null".equalsIgnoreCase(label)) label = "";
+                slots.put(slot, label);
+            }
+            for (Map.Entry<Integer, String> entry : slots.entrySet()) {
+                result.add(entry.getKey() + "|" + entry.getValue());
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "queryActiveSimSlots failed: " + error);
+        }
+        return result;
     }
 
     public static String queryWatchModel() {

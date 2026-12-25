@@ -89,8 +89,8 @@ final class IconHooks {
                                 return custom;
                             }
                             String pkg = AppIconResolver.resolvePackage(context, appId);
-                            Bitmap cached = IconStore.getCachedIcon(context, appId,
-                                    BridgeClient.getRegion());
+                            String region = BridgeClient.getRegion();
+                            Bitmap cached = IconStore.getCachedIcon(context, appId, region);
                             if (cached != null) {
                                 Log.i(TAG, "[icon] " + appId + " -> appstore-cache");
                                 return cached;
@@ -102,9 +102,19 @@ final class IconHooks {
                                     return icon;
                                 }
                             }
-                            Bitmap remote = IconStore.getIcon(context, appId,
-                                    BridgeClient.getRegion(),
-                                    BridgeClient.isAutoIconEnabled(context));
+                            boolean autoIcon = BridgeClient.isAutoIconEnabled(context);
+                            if (autoIcon) {
+                                // First notification for a new iOS app: wait briefly for the
+                                // region-ordered icon prefetch so the notification is born
+                                // with the real icon instead of the letter fallback.
+                                Bitmap prefetched = IconStore.fetchForNotificationSync(
+                                        context, appId, 5000L);
+                                if (prefetched != null) {
+                                    Log.i(TAG, "[icon] " + appId + " -> appstore-prefetched");
+                                    return prefetched;
+                                }
+                            }
+                            Bitmap remote = IconStore.getIcon(context, appId, region, autoIcon);
                             if (remote != null) {
                                 Log.i(TAG, "[icon] " + appId + " -> appstore");
                                 return remote;

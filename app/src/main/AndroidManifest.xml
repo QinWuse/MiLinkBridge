@@ -12,6 +12,7 @@
         <package android:name="com.milink.service" />
         <package android:name="com.android.mms" />
         <package android:name="com.android.contacts" />
+        <package android:name="com.tencent.mobileqq" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

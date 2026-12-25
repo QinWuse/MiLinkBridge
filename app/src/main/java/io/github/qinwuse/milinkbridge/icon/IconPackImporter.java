@@ -34,6 +34,13 @@ public final class IconPackImporter {
     private static final int MAX_TOTAL_BYTES = 32 * 1024 * 1024;
     private static final int MAX_ICONS = 400;
     private static final int MAX_ICON_SIZE = 512;
+    /**
+     * Cached version token. Icon lookups read it for every row during
+     * composition, so re-reading the marker (and scanning the directory when
+     * no pack exists) on each call caused visible frame drops when switching
+     * tabs. The token is refreshed whenever a pack is imported or cleared.
+     */
+    private static volatile String cachedVersionToken;
 
     private IconPackImporter() {
     }
@@ -55,16 +62,25 @@ public final class IconPackImporter {
 
     /** Version token that changes whenever icons are imported or cleared. */
     public static String readVersionToken(Context context) {
+        String cached = cachedVersionToken;
+        if (cached != null) return cached;
+        String token = null;
         File marker = new File(customDir(context), MARKER_NAME);
         if (marker.isFile()) {
             try (InputStream in = new FileInputStream(marker)) {
                 byte[] data = readLimited(in, 128);
-                String token = new String(data, StandardCharsets.UTF_8).trim();
-                if (!token.isEmpty()) return token;
+                token = new String(data, StandardCharsets.UTF_8).trim();
             } catch (Throwable ignored) {
             }
         }
-        return "0:" + customIconCount(context);
+        if (token == null || token.isEmpty()) {
+            // Custom icons are only ever written together with the marker, so a
+            // missing marker means no custom pack is installed. Avoid listing
+            // the directory here: this method sits on the per-row hot path.
+            token = "0:0";
+        }
+        cachedVersionToken = token;
+        return token;
     }
 
     /**
@@ -174,6 +190,7 @@ public final class IconPackImporter {
             //noinspection ResultOfMethodCallIgnored
             temp.delete();
         }
+        cachedVersionToken = token;
         Log.i(TAG, "[iconpack] marker updated count=" + count + " token=" + token);
     }
 

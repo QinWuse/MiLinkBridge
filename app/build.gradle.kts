@@ -24,8 +24,8 @@ android {
         applicationId = "io.github.qinwuse.milinkbridge"
         minSdk = 34
         targetSdk = 36
-        versionCode = 40
-        versionName = "1.1.2"
+        versionCode = 44
+        versionName = "1.1.6"
     }
 
     signingConfigs {
@@ -52,6 +52,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (keystorePropsFile.isFile) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = false
             if (keystorePropsFile.isFile) {
@@ -68,6 +73,7 @@ android {
 
 dependencies {
     compileOnly("io.github.libxposed:api:101.0.1")
+    compileOnly("androidx.compose.ui:ui-tooling-preview:1.13.0")
 
     val miuixVersion = "0.9.5-rc06"
     implementation("androidx.activity:activity-compose:1.13.0")
@@ -76,5 +82,8 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-material-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-blur-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-squircle-android:$miuixVersion")
+
+    debugImplementation("androidx.compose.ui:ui-tooling-preview:1.13.0")
+    debugImplementation("androidx.compose.ui:ui-tooling:1.13.0")
 }
 

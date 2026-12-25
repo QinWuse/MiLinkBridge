@@ -98,6 +98,9 @@ public final class BridgeContract {
     /** JSON key holding the preferred App Store country code (e.g. "cn", "us"). */
     public static final String KEY_REGION = "region";
 
+    /** JSON key holding the ordered App Store region priority list for icon lookup. */
+    public static final String KEY_REGIONS = "regions";
+
     /** JSON key holding whether notification deduplication is enabled (default true). */
     public static final String KEY_DEDUP = "dedup";
 
@@ -115,6 +118,20 @@ public final class BridgeContract {
 
     /** JSON key holding whether incoming iPhone SMS are written to the system Messages inbox (default true). */
     public static final String KEY_SMS_SYNC = "smsSync";
+
+    /** JSON key holding whether a Xiaomi tablet is advertised as a phone for iPhone notification sync (default false). */
+    public static final String KEY_TABLET_SPOOF = "tabletSpoof";
+
+    /** JSON key holding whether the Phone app shows the top-left iPhone route selector (default true). */
+    public static final String KEY_DIALER_IPHONE_SELECTOR = "dialerIphoneSelector";
+
+    /** JSON key holding the default outgoing dial route: auto / iphone / sim:auto / sim:0 / sim:1. */
+    public static final String KEY_DEFAULT_DIAL_ROUTE = "defaultDialRoute";
+
+    public static final String DIAL_ROUTE_AUTO = "auto";
+    public static final String DIAL_ROUTE_IPHONE = "iphone";
+    public static final String DIAL_ROUTE_SIM_PREFIX = "sim:";
+    public static final String DIAL_ROUTE_SIM_AUTO = "sim:auto";
 
     public static final String DEFAULT_REGION = "cn";
 

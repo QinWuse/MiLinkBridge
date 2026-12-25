@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
@@ -19,6 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
@@ -50,6 +52,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,6 +62,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -67,7 +71,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -130,6 +133,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -162,6 +166,7 @@ import java.util.HashSet
 import java.util.LinkedHashMap
 import java.util.LinkedHashSet
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -180,6 +185,9 @@ class MainActivity : ComponentActivity() {
     }
     private val watchIo = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "MB-WatchStatus").apply { isDaemon = true }
+    }
+    private val visualIo = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "MB-Visual").apply { isDaemon = true }
     }
     private val watchPollRunnable = object : Runnable {
         override fun run() {
@@ -221,23 +229,32 @@ class MainActivity : ComponentActivity() {
     private var disabledApps by mutableStateOf<Set<String>>(setOf(XIAOMI_HYPER_CONNECT_APP_ID))
     private var dedupEnabled by mutableStateOf(true)
     private var debugRepush by mutableStateOf(false)
+    /** 调试模式开关默认隐藏，连续点击标题栏 5 次后显示。 */
+    private var debugSwitchVisible by mutableStateOf(false)
+    private var debugTitleTapCount = 0
+    private var debugTitleLastTapAt = 0L
     private var autoIconEnabled by mutableStateOf(true)
     private var fromName by mutableStateOf("")
     private var fromNameDraft by mutableStateOf("")
     private var flipAutoInner by mutableStateOf(false)
+    private var tabletSpoof by mutableStateOf(false)
     private var guardEnabled by mutableStateOf(false)
     private var guardRestart by mutableStateOf(true)
     private var guardBtToggle by mutableStateOf(false)
     private var guardPauseCall by mutableStateOf(true)
     private var iphoneCallRecord by mutableStateOf(false)
+    private var dialerIphoneSelector by mutableStateOf(true)
     private var smsSync by mutableStateOf(true)
-    private var defaultDialRoute by mutableStateOf("检测中")
+    private var defaultDialRoute by mutableStateOf(BridgeContract.DIAL_ROUTE_AUTO)
+    private var dialSimOptions by mutableStateOf<List<Pair<Int, String>>>(emptyList())
     private var guardNotifyModeIphone by mutableIntStateOf(0)
     private var guardNotifyModeWatch by mutableIntStateOf(0)
     private var guardWatch by mutableStateOf(false)
     private var guardIntervalIphone by mutableIntStateOf(1)
     private var guardIntervalWatch by mutableIntStateOf(1)
-    private var appStoreRegion by mutableStateOf(BridgeContract.DEFAULT_REGION)
+    private var appStoreRegions by mutableStateOf(IconStore.defaultRegions())
+    private val appStoreRegion: String
+        get() = appStoreRegions.firstOrNull() ?: BridgeContract.DEFAULT_REGION
     private var statusNotifTitle by mutableStateOf("")
     private var statusNotifNameIphone by mutableStateOf("")
     private var statusNotifNameWatch by mutableStateOf("")
@@ -297,6 +314,10 @@ class MainActivity : ComponentActivity() {
     private val reloadRequested = HashSet<String>()
     private var reloadScheduled = false
     private var autoFetchRunning = false
+    /** Resolved app labels/icons reused across tab switches so composing a list never repeats disk I/O per row. */
+    private val appLabelCache = ConcurrentHashMap<String, String>()
+    private val appIconCache = ConcurrentHashMap<String, Bitmap>()
+    @Volatile private var visualGeneration = 0
 
     private val historyObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
@@ -377,6 +398,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         contentResolver.registerContentObserver(BridgeContract.URI_HISTORY, true, historyObserver)
         updateCustomPackCount()
+        loadConfig()
         loadData()
         mainHandler.removeCallbacks(watchPollRunnable)
         mainHandler.post(watchPollRunnable)
@@ -396,6 +418,7 @@ class MainActivity : ComponentActivity() {
         mainHandler.removeCallbacksAndMessages(null)
         iconIo.shutdownNow()
         watchIo.shutdownNow()
+        visualIo.shutdownNow()
     }
 
     // ------------------------------------------------------------ helpers
@@ -473,20 +496,65 @@ class MainActivity : ComponentActivity() {
         loadConfig()
         loadHistory()
         updateStatus()
+        val gen = ++visualGeneration
+        appLabelCache.clear()
+        appIconCache.clear()
         iconTick++
+        prefetchAppVisualsAsync(gen)
         autoFetchIconsIfNeeded()
         autoFetchNamesIfNeeded()
+    }
+
+    /**
+     * Resolves labels and decodes cached icons off the main thread right after history loads, so
+     * the first visit to 应用开关 / 通知历史 does not block a frame on per-row package/disk work.
+     */
+    private fun prefetchAppVisualsAsync(gen: Int) {
+        val ids = history.map { it.appId }.distinct()
+        if (ids.isEmpty()) return
+        val region = appStoreRegion
+        val app = applicationContext
+        visualIo.execute {
+            var changed = false
+            for (id in ids) {
+                if (gen != visualGeneration) return@execute
+                if (!appLabelCache.containsKey(id)) {
+                    val label = resolveAppLabelUncached(id)
+                    if (gen == visualGeneration) {
+                        appLabelCache[id] = label
+                        changed = true
+                    }
+                }
+            }
+            for (id in ids) {
+                if (gen != visualGeneration) return@execute
+                if (!appIconCache.containsKey(id)) {
+                    val icon = IconStore.getCustomIcon(app, id)
+                        ?: IconStore.getCachedIcon(app, id, region)
+                    if (icon != null && gen == visualGeneration) {
+                        appIconCache[id] = icon
+                        changed = true
+                    }
+                }
+            }
+            if (changed && gen == visualGeneration) {
+                mainHandler.post { if (gen == visualGeneration) iconTick++ }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ data
 
     private fun loadConfig() {
-        appStoreRegion = BridgeContract.DEFAULT_REGION
+        appStoreRegions = IconStore.defaultRegions()
         dedupEnabled = true
         debugRepush = false
         autoIconEnabled = true
         fromName = ""
         flipAutoInner = false
+        tabletSpoof = false
+        dialerIphoneSelector = true
+        defaultDialRoute = BridgeContract.DIAL_ROUTE_AUTO
         smsSync = true
         var apps: Set<String> = emptySet()
         try {
@@ -495,12 +563,15 @@ class MainActivity : ComponentActivity() {
                     val index = cursor.getColumnIndex(BridgeContract.COL_JSON)
                     if (index >= 0) {
                         val parsed = parseConfig(cursor.getString(index))
-                        appStoreRegion = parsed.region
+                        appStoreRegions = parsed.regions
                         dedupEnabled = parsed.dedup
                         debugRepush = parsed.debugRepush
                         autoIconEnabled = parsed.autoIcon
                         fromName = parsed.fromName
                         flipAutoInner = parsed.flipAutoInner
+                        tabletSpoof = parsed.tabletSpoof
+                        dialerIphoneSelector = parsed.dialerIphoneSelector
+                        defaultDialRoute = parsed.defaultDialRoute
                         smsSync = parsed.smsSync
                         apps = parsed.disabledApps
                     }
@@ -510,30 +581,33 @@ class MainActivity : ComponentActivity() {
             Log.w(TAG, "loadConfig failed", error)
         }
         disabledApps = apps
+        IconStore.setPreferredRegions(appStoreRegions)
     }
 
     private data class ParsedConfig(
-        val region: String,
+        val regions: List<String>,
         val dedup: Boolean,
         val debugRepush: Boolean,
         val autoIcon: Boolean,
         val fromName: String,
         val flipAutoInner: Boolean,
+        val tabletSpoof: Boolean,
+        val dialerIphoneSelector: Boolean,
+        val defaultDialRoute: String,
         val smsSync: Boolean,
         val disabledApps: Set<String>
     )
 
     private fun parseConfig(json: String?): ParsedConfig {
         val defaults = ParsedConfig(
-            IconStore.normalizeRegion(BridgeContract.DEFAULT_REGION),
-            true, false, true, "", false, true, setOf(XIAOMI_HYPER_CONNECT_APP_ID)
+            IconStore.defaultRegions(),
+            true, false, true, "", false, false, true,
+            BridgeContract.DIAL_ROUTE_AUTO, true, setOf(XIAOMI_HYPER_CONNECT_APP_ID)
         )
         if (json.isNullOrEmpty()) return defaults
         return try {
             val root = JSONObject(json)
-            val region = IconStore.normalizeRegion(
-                root.optString(BridgeContract.KEY_REGION, BridgeContract.DEFAULT_REGION)
-            )
+            val regions = IconStore.regionsFromConfig(root)
             val disabled = LinkedHashSet<String>()
             val apps = root.optJSONObject(BridgeContract.KEY_APPS)
             apps?.let { map ->
@@ -547,12 +621,17 @@ class MainActivity : ComponentActivity() {
                 disabled.add(XIAOMI_HYPER_CONNECT_APP_ID)
             }
             ParsedConfig(
-                region,
+                regions,
                 root.optBoolean(BridgeContract.KEY_DEDUP, true),
                 root.optBoolean(BridgeContract.KEY_DEBUG_REPUSH, false),
                 root.optBoolean(BridgeContract.KEY_AUTO_ICON, true),
                 root.optString(BridgeContract.KEY_FROM_NAME, "").trim(),
                 root.optBoolean(BridgeContract.KEY_FLIP_AUTO_INNER, false),
+                root.optBoolean(BridgeContract.KEY_TABLET_SPOOF, false),
+                root.optBoolean(BridgeContract.KEY_DIALER_IPHONE_SELECTOR, true),
+                normalizeDialRoute(root.optString(
+                    BridgeContract.KEY_DEFAULT_DIAL_ROUTE, BridgeContract.DIAL_ROUTE_AUTO
+                )),
                 root.optBoolean(BridgeContract.KEY_SMS_SYNC, true),
                 disabled
             )
@@ -561,11 +640,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun refreshDefaultDialRoute() {
-        defaultDialRoute = "检测中"
-        watchIo.execute {
-            val route = LinkGuard.queryDefaultOutgoingRoute()
-            runOnUiThread { defaultDialRoute = route }
+    private fun normalizeDialRoute(raw: String?): String {
+        val value = raw?.trim().orEmpty()
+        return when {
+            value == BridgeContract.DIAL_ROUTE_IPHONE -> BridgeContract.DIAL_ROUTE_IPHONE
+            value == BridgeContract.DIAL_ROUTE_SIM_AUTO -> BridgeContract.DIAL_ROUTE_SIM_AUTO
+            value.startsWith(BridgeContract.DIAL_ROUTE_SIM_PREFIX) &&
+                    value.removePrefix(BridgeContract.DIAL_ROUTE_SIM_PREFIX).toIntOrNull() != null -> value
+            value.isEmpty() || value == BridgeContract.DIAL_ROUTE_AUTO -> BridgeContract.DIAL_ROUTE_AUTO
+            else -> BridgeContract.DIAL_ROUTE_AUTO
+        }
+    }
+
+    private fun dialRouteLabel(route: String): String {
+        return when {
+            route == BridgeContract.DIAL_ROUTE_IPHONE -> "iPhone"
+            route == BridgeContract.DIAL_ROUTE_SIM_AUTO -> "本机SIM卡"
+            route.startsWith(BridgeContract.DIAL_ROUTE_SIM_PREFIX) -> {
+                val slot = route.removePrefix(BridgeContract.DIAL_ROUTE_SIM_PREFIX).toIntOrNull()
+                val name = dialSimOptions.firstOrNull { it.first == slot }?.second.orEmpty()
+                when {
+                    slot == null -> "本机SIM卡"
+                    name.isNotEmpty() -> "SIM卡${slot + 1}・$name"
+                    else -> "SIM卡${slot + 1}"
+                }
+            }
+            else -> "自动（iPhone优先）"
         }
     }
 
@@ -650,15 +750,20 @@ class MainActivity : ComponentActivity() {
             val root = JSONObject()
             root.put(BridgeContract.KEY_APPS, apps)
             root.put(BridgeContract.KEY_REGION, appStoreRegion)
+            root.put(BridgeContract.KEY_REGIONS, JSONArray(appStoreRegions))
             root.put(BridgeContract.KEY_DEDUP, dedupEnabled)
             root.put(BridgeContract.KEY_DEBUG_REPUSH, debugRepush)
             root.put(BridgeContract.KEY_AUTO_ICON, autoIconEnabled)
             root.put(BridgeContract.KEY_FROM_NAME, fromName)
             root.put(BridgeContract.KEY_FLIP_AUTO_INNER, flipAutoInner)
+            root.put(BridgeContract.KEY_TABLET_SPOOF, tabletSpoof)
+            root.put(BridgeContract.KEY_DIALER_IPHONE_SELECTOR, dialerIphoneSelector)
+            root.put(BridgeContract.KEY_DEFAULT_DIAL_ROUTE, defaultDialRoute)
             root.put(BridgeContract.KEY_SMS_SYNC, smsSync)
             val values = ContentValues()
             values.put(BridgeContract.COL_JSON, root.toString())
             contentResolver.update(BridgeContract.URI_CONFIG, values, null, null)
+            IconStore.setPreferredRegions(appStoreRegions)
         } catch (error: Throwable) {
             toast("保存开关失败：$error")
         }
@@ -864,7 +969,6 @@ class MainActivity : ComponentActivity() {
         pullingIcons = true
         pullProgress = 0
         pullTotal = appIds.size
-        val region = appStoreRegion
         val app = applicationContext
         val ids = ArrayList(appIds)
         val total = ids.size
@@ -876,13 +980,14 @@ class MainActivity : ComponentActivity() {
                 try {
                     if (IconStore.hasIcon(app, appId)) {
                         skipped++
-                    } else {
-                        IconStore.fetchIconNow(app, appId, region)
+                    } else if (IconStore.fetchAutoSync(app, appId)) {
                         success++
+                    } else {
+                        failed++
                     }
                 } catch (error: Throwable) {
                     failed++
-                    Log.w(TAG, "pull icon failed: $appId ($region)", error)
+                    Log.w(TAG, "pull icon failed: $appId", error)
                 }
                 val done = index + 1
                 mainHandler.post {
@@ -892,15 +997,15 @@ class MainActivity : ComponentActivity() {
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
                 pullingIcons = false
-                Log.i(TAG, "pull icons done region=$region added=$success skipped=$skipped failed=$failed")
-                toast("图标拉取完成：${regionName(region)} 新增 $success，已有跳过 $skipped，失败 $failed", long = true)
+                Log.i(TAG, "pull icons done added=$success skipped=$skipped failed=$failed")
+                toast("图标拉取完成：新增 $success，已有跳过 $skipped，失败 $failed", long = true)
                 reloadRequested.clear()
                 loadData()
             }
         }
     }
 
-    /** Background auto-fetch for apps in history without any icon (CN then US). */
+    /** Background auto-fetch for apps in history without any icon, in configured region priority. */
     private fun autoFetchIconsIfNeeded() {
         if (!autoIconEnabled || pullingIcons || autoFetchRunning) return
         val app = applicationContext
@@ -1064,16 +1169,16 @@ class MainActivity : ComponentActivity() {
                 dialog = DialogState.ManualKeepAlive
             }
             else -> {
-                toast("正在开启自动保活…")
+                toast("正在开启Root模式自动保活…")
                 RootKeepAlive.applyAsync(this, true) { ok, detail ->
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         if (ok) {
                             RootKeepAlive.setMode(this, RootKeepAlive.MODE_ROOT)
                             keepAliveMode = RootKeepAlive.getMode(this)
-                            toast("后台保活已开启（自动）")
+                            toast("后台保活已开启（Root模式）")
                         } else {
-                            toast("自动保活失败：${rootErrorMessage(detail)}，可以改用手动设置", long = true)
+                            toast("Root模式自动保活失败：${rootErrorMessage(detail)}，可以改用手动设置", long = true)
                         }
                     }
                 }
@@ -1208,9 +1313,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openQqGroup(groupNumber: String) {
+        val uri = Uri.parse(
+            "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=$groupNumber&card_type=group&source=qrcode"
+        )
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(QQ_PACKAGE))
+        } catch (_: ActivityNotFoundException) {
+            toast("未安装手机QQ，请先安装后再申请加群", long = true)
+        } catch (error: Throwable) {
+            toast("无法打开QQ群申请页面：${error.message ?: error}", long = true)
+        }
+    }
+
     // ------------------------------------------------------------- data helpers
 
     private fun resolveAppLabel(appId: String): String {
+        appLabelCache[appId]?.let { return it }
+        val resolved = resolveAppLabelUncached(appId)
+        appLabelCache[appId] = resolved
+        return resolved
+    }
+
+    private fun resolveAppLabelUncached(appId: String): String {
         // iOS bundle id is the single source of truth: App Store lookup cache first,
         // then audited built-in names, and only then the installed Android app label.
         AppNameStore.cachedName(this, appId)?.let { return it }
@@ -1227,6 +1352,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun resolveAppIcon(appId: String): Bitmap {
+        appIconCache[appId]?.let { return it }
+        val resolved = resolveAppIconUncached(appId)
+        appIconCache[appId] = resolved
+        return resolved
+    }
+
+    private fun resolveAppIconUncached(appId: String): Bitmap {
         IconStore.getCustomIcon(this, appId)?.let { return it }
         // Prefer icons fetched by the exact iOS bundle id so a wrong Android alias
         // can never permanently replace the real app icon.
@@ -1246,25 +1378,69 @@ class MainActivity : ComponentActivity() {
         return AppIconResolver.fallbackBadge(appId)
     }
 
-    private fun regionName(code: String): String {
+    private fun regionName(code: String): String = IconStore.regionDisplayName(code)
+
+    private fun moveRegion(index: Int, delta: Int) {
+        val target = index + delta
+        if (index !in appStoreRegions.indices || target !in appStoreRegions.indices) return
+        val list = appStoreRegions.toMutableList()
+        val moved = list.removeAt(index)
+        list.add(target, moved)
+        appStoreRegions = list
+        saveConfig()
+    }
+
+    private fun resetAppStoreRegions() {
+        appStoreRegions = IconStore.defaultRegions()
+        saveConfig()
+        toast("已恢复默认：仅启用中国大陆(CN)")
+    }
+
+    private fun toggleAppStoreRegion(code: String) {
         val normalized = IconStore.normalizeRegion(code)
-        for (i in REGION_CODES.indices) {
-            if (REGION_CODES[i] == normalized) return REGION_NAMES[i]
+        val current = appStoreRegions
+        if (current.contains(normalized)) {
+            if (current.size <= 1) {
+                toast("至少保留一个App Store地区")
+                return
+            }
+            appStoreRegions = current.filterNot { it == normalized }
+        } else {
+            appStoreRegions = current + normalized
         }
-        return normalized.uppercase(Locale.ROOT)
+        saveConfig()
+    }
+
+    private fun handleTitleBarTap() {
+        val now = SystemClock.elapsedRealtime()
+        if (debugTitleTapCount > 0 && now - debugTitleLastTapAt > 5000L) {
+            debugTitleTapCount = 0
+        }
+        debugTitleLastTapAt = now
+        debugTitleTapCount++
+        if (debugTitleTapCount >= 5) {
+            debugTitleTapCount = 0
+            debugTitleLastTapAt = 0L
+            if (!debugSwitchVisible) {
+                debugSwitchVisible = true
+                toast("调试模式开关已显示")
+            } else {
+                debugSwitchVisible = false
+            }
+        }
     }
 
     private fun keepAliveLabel(mode: String): String = when (mode) {
-        RootKeepAlive.MODE_ROOT -> "自动"
+        RootKeepAlive.MODE_ROOT -> "Root 模式"
         RootKeepAlive.MODE_MANUAL -> "手动设置"
         else -> "关闭"
     }
 
     private fun guardIntervalLabel(minutes: Int): String =
-        if (minutes == 0) "实时监测" else "${minutes}分钟"
+        if (minutes == 0) "实时监测" else "${minutes} 分钟"
 
     private fun bgModeLabel(mode: String): String = when (mode) {
-        BG_SOLID -> "纯白 / 纯黑"
+        BG_SOLID -> "纯白/纯黑"
         BG_IMAGE -> "自定义图片"
         else -> "默认"
     }
@@ -1289,18 +1465,22 @@ class MainActivity : ComponentActivity() {
     private enum class StatusLevel { OK, WARN, ERROR }
 
     private enum class SettingsSubPage(val title: String, val subtitle: String) {
-        NOTIFICATIONS("通知与设备", "通知去重、保存时长、常驻通知与设备名称"),
-        CONNECTIVITY("连接与保活", "后台保活与iPhone连接守护"),
-        CALL_SMS("通话与短信", "默认拨号线路、自动录音与iPhone短信同步"),
-        APPEARANCE("外观与图标", "界面外观、App Store图标库与自定义图标包"),
-        THEME("外观模式", "跟随系统、浅色或深色外观"),
-        REGION("App Store地区", "选择拉取官方图标使用的App Store地区"),
-        KEEP_ALIVE("后台保活", "选择小米互联服务保持后台运行的方式"),
-        GUARD_NOTIFY_IPHONE("iPhone连接状态改变通知", ""),
+        NOTIFICATIONS("通知偏好", ""),
+        CONNECTIVITY("后台保活", ""),
+        CALL("通话", ""),
+        SMS("短信扩展", ""),
+        DEFAULT_DIAL_ROUTE("默认拨号线路", "选择电话应用默认使用的拨出线路"),
+        INTERFACE("模块界面", ""),
+        ICONS("通知图标", ""),
+        THEME("外观模式", ""),
+        REGION("App Store 地区优先级", ""),
+        REGION_PICKER("选择 App Store 地区", "勾选需要参与图标拉取的 App Store 地区"),
+        KEEP_ALIVE("后台保活", ""),
+        GUARD_NOTIFY_IPHONE("iPhone 连接状态改变通知", ""),
         GUARD_NOTIFY_WATCH("Apple Watch连接状态改变通知", ""),
-        GUARD_INTERVAL_IPHONE("iPhone检测间隔", ""),
+        GUARD_INTERVAL_IPHONE("iPhone 检测间隔", ""),
         GUARD_INTERVAL_WATCH("Apple Watch检测间隔", ""),
-        BACKGROUND("APP背景", "更改APP的背景样式"),
+        BACKGROUND("APP 背景", "更改 APP 的背景样式"),
         UPDATE_SOURCE("检查更新来源", "选择检查更新时使用的站点")
     }
 
@@ -1363,6 +1543,8 @@ class MainActivity : ComponentActivity() {
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val configuration = LocalConfiguration.current
         val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
+        val isTablet = configuration.smallestScreenWidthDp >= 600
+        val useSideDock = isLandscape || isTablet
         val subPage = settingsSubPage
 
         LaunchedEffect(selectedTab) {
@@ -1372,7 +1554,18 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(subPage) {
             if (subPage != null) subListState.scrollToItem(0)
-            if (subPage == SettingsSubPage.CALL_SMS) refreshDefaultDialRoute()
+            if (subPage == SettingsSubPage.CALL) {
+                loadConfig()
+                watchIo.execute {
+                    val raw = LinkGuard.queryActiveSimSlots()
+                    val parsed = raw.mapNotNull { entry ->
+                        val parts = entry.split("|", limit = 2)
+                        val slot = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+                        slot to parts.getOrNull(1).orEmpty()
+                    }
+                    runOnUiThread { dialSimOptions = parsed }
+                }
+            }
         }
         val closeSubPage: () -> Unit = {
             val back = settingsSubPageReturn
@@ -1398,70 +1591,177 @@ class MainActivity : ComponentActivity() {
                 PageBackground(bgBackdrop)
                 val topPad = with(density) { topBarHeightPx.toDp() }
                 if (subPage == null) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = if (isLandscape) 98.dp else 18.dp,
-                            end = 18.dp,
-                            top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
-                            bottom = if (isLandscape) navBottom + 24.dp else navBottom + 104.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (isTablet) Modifier.padding(start = 116.dp) else Modifier)
                     ) {
-                        if (selectedTab != 1) {
-                            item(key = "hero") {
-                                if (selectedTab == 0) {
-                                    HeroCard(bgBackdrop, showStats = false)
-                                } else {
-                                    PhoneHeroCard(bgBackdrop)
+                        LazyColumn(
+                            state = listState,
+                            modifier = if (isTablet) {
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxHeight()
+                                    .widthIn(max = 680.dp)
+                                    .fillMaxWidth()
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
+                            contentPadding = PaddingValues(
+                                start = if (isTablet) 18.dp else if (isLandscape) 98.dp else 18.dp,
+                                end = 18.dp,
+                                top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
+                                bottom = if (isTablet || isLandscape) navBottom + 24.dp else navBottom + 104.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (selectedTab != 1) {
+                                item(key = "hero") {
+                                    if (selectedTab == 0) {
+                                        HeroCard(bgBackdrop, showStats = false)
+                                    } else {
+                                        PhoneHeroCard(bgBackdrop)
+                                    }
                                 }
+                            } else {
+                                item(key = "watch_hero") { WatchHeroCard(bgBackdrop) }
                             }
-                        } else {
-                            item(key = "watch_hero") { WatchHeroCard(bgBackdrop) }
-                        }
-                        when (selectedTab) {
-                            0 -> settingsTabContent(bgBackdrop)
-                            1 -> watchTabContent(bgBackdrop)
-                            2 -> appsTabContent(bgBackdrop)
-                            else -> historyTabContent(bgBackdrop)
+                            when (selectedTab) {
+                                0 -> settingsTabContent(bgBackdrop)
+                                1 -> watchTabContent(bgBackdrop)
+                                2 -> appsTabContent(bgBackdrop)
+                                else -> historyTabContent(bgBackdrop)
+                            }
                         }
                     }
                 } else {
-                    LazyColumn(
-                        state = subListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 18.dp,
-                            end = 18.dp,
-                            top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
-                            bottom = navBottom + 40.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item(key = "sub_options") { SettingsSubPageContent(subPage, bgBackdrop) }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = subListState,
+                            modifier = if (isTablet) {
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxHeight()
+                                    .widthIn(max = 680.dp)
+                                    .fillMaxWidth()
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
+                            contentPadding = PaddingValues(
+                                start = 18.dp,
+                                end = 18.dp,
+                                top = if (topBarHeightPx > 0) topPad + 8.dp else 104.dp,
+                                bottom = navBottom + 40.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            when (subPage) {
+                                SettingsSubPage.REGION -> {
+                                    val regions = appStoreRegions
+                                    val chunks = regions.chunked(REGION_PAGE_CHUNK_SIZE)
+                                    item(key = "region_header") {
+                                        RegionPriorityHeaderContent(
+                                            backdrop = bgBackdrop,
+                                            regionCount = regions.size
+                                        )
+                                    }
+                                    itemsIndexed(
+                                        items = chunks,
+                                        key = { index, _ -> "region_chunk_$index" }
+                                    ) { chunkIndex, chunk ->
+                                        RegionPriorityChunkContent(
+                                            backdrop = bgBackdrop,
+                                            startIndex = chunkIndex * REGION_PAGE_CHUNK_SIZE,
+                                            regions = chunk,
+                                            totalCount = regions.size,
+                                            onMoveUp = { index -> moveRegion(index, -1) },
+                                            onMoveDown = { index -> moveRegion(index, 1) }
+                                        )
+                                    }
+                                    item(key = "region_footer") {
+                                        RegionPriorityFooterContent(
+                                            backdrop = bgBackdrop,
+                                            onAddRegions = {
+                                                settingsSubPageReturn = SettingsSubPage.REGION
+                                                settingsSubPage = SettingsSubPage.REGION_PICKER
+                                            },
+                                            onReset = { resetAppStoreRegions() }
+                                        )
+                                    }
+                                }
+                                SettingsSubPage.REGION_PICKER -> {
+                                    val allRegions = IconStore.allRegions()
+                                    val chunks = allRegions.chunked(REGION_PAGE_CHUNK_SIZE)
+                                    val selected = appStoreRegions.toSet()
+                                    item(key = "region_picker_done") {
+                                        RegionPickerTopButtonContent(
+                                            backdrop = bgBackdrop,
+                                            onDone = { closeSubPage() }
+                                        )
+                                    }
+                                    item(key = "region_picker_header") {
+                                        RegionPickerHeaderContent(
+                                            backdrop = bgBackdrop,
+                                            selectedCount = selected.size,
+                                            totalCount = allRegions.size
+                                        )
+                                    }
+                                    itemsIndexed(
+                                        items = chunks,
+                                        key = { index, _ -> "region_picker_chunk_$index" }
+                                    ) { chunkIndex, chunk ->
+                                        RegionPickerChunkContent(
+                                            backdrop = bgBackdrop,
+                                            startIndex = chunkIndex * REGION_PAGE_CHUNK_SIZE,
+                                            regions = chunk,
+                                            selectedRegions = selected,
+                                            onToggle = { code -> toggleAppStoreRegion(code) }
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    item(key = "sub_options") { SettingsSubPageContent(subPage, bgBackdrop) }
+                                }
+                            }
+                        }
                     }
                 }
             }
             if (subPage == null) {
                 GlassTopAppBar(
-                    title = "通知互联",
-                    subtitle = "MiLink Bridge · v${versionLabel()}",
+                    title = "澎湃互联增强",
+                    subtitle = "MiLink Bridge・v${versionLabel()}",
                     expandable = false,
                     progressiveBlur = true,
                     backdrop = pageBackdrop,
                     isContentScrolled = listState.canScrollBackward,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .then(if (isTablet) Modifier.padding(start = 116.dp) else Modifier)
                         .onSizeChanged { topBarHeightPx = it.height }
+                )
+                // 透明点击层盖在顶栏上，连续点击 5 次才会显示隐藏的调试模式开关。
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(
+                            with(density) {
+                                if (topBarHeightPx > 0) topBarHeightPx.toDp() else 96.dp
+                            }
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { handleTitleBarTap() }
                 )
                 FloatingDock(
                     backdrop = pageBackdrop,
                     selectedIndex = selectedTab,
                     showLabels = dockShowLabels,
-                    vertical = isLandscape,
+                    vertical = useSideDock,
                     onSelect = { selectedTab = it },
-                    modifier = if (isLandscape) {
+                    modifier = if (useSideDock) {
                         Modifier
                             .align(Alignment.CenterStart)
                             .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Start))
@@ -1507,9 +1807,10 @@ class MainActivity : ComponentActivity() {
         val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
         val onSurface = MiuixTheme.colorScheme.onSurface
         val density = LocalDensity.current
+        val dockCorner = 28.dp
         val shape = remember {
-            // 胶囊形 + 普通圆角：与 clip/描边几何完全一致，避免连续圆角在四角产生折线感
-            GlassShape(CornerSize(50), CornerSize(50), CornerSize(50), CornerSize(50), smoothing = 0f)
+            // 内外统一使用同一圆角半径，避免竖排时内层滑块因宽高比被拉成椭圆角
+            GlassShape(dockCorner, smoothing = 0f)
         }
         val scope = rememberCoroutineScope()
         val indicatorStart = remember { Animatable(0f) }
@@ -1542,16 +1843,6 @@ class MainActivity : ComponentActivity() {
         fun axisEnd(rect: Rect): Float = if (vertical) rect.bottom else rect.right
         fun axisCenter(rect: Rect): Float = (axisStart(rect) + axisEnd(rect)) / 2f
 
-        val baseRect = itemBounds.firstOrNull { it != null }
-        val indicatorThickness = if (baseRect == null) {
-            44.dp
-        } else with(density) {
-            (if (vertical) baseRect.width else baseRect.height).toDp()
-        }
-        val indicatorShape = remember(indicatorThickness) {
-            GlassShape(indicatorThickness / 2, smoothing = 0f)
-        }
-
         LaunchedEffect(selectedIndex, boundsTick, vertical) {
             val target = itemBounds.getOrNull(selectedIndex) ?: return@LaunchedEffect
             if (!indicatorReady) {
@@ -1576,7 +1867,7 @@ class MainActivity : ComponentActivity() {
                 shading = false
             )
             .clip(shape)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
             .pointerInput(vertical) {
                 detectDragGestures(
                     onDragStart = {
@@ -1672,7 +1963,7 @@ class MainActivity : ComponentActivity() {
                                 boundsTick++
                             }
                         }
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(dockCorner))
                         .pointerInput(index, selectedIndex) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
@@ -1709,29 +2000,33 @@ class MainActivity : ComponentActivity() {
         }
 
         Box(modifier = containerModifier) {
+            // Draw the sliding indicator in the draw phase only: reading the Animatable values
+            // inside the Canvas lambda skips recomposition/layout, so animating the pill no longer
+            // rebuilds the glass dock subtree every frame.
+            val baseRect = itemBounds.firstOrNull { it != null }
             if (indicatorReady && baseRect != null) {
-                val rawStart = if (dragging) dragStart.floatValue else indicatorStart.value
-                val rawEnd = if (dragging) dragEnd.floatValue else indicatorEnd.value
-                val lengthDp = with(density) { (rawEnd - rawStart).coerceAtLeast(1f).toDp() }
-                val thicknessDp = with(density) {
-                    (if (vertical) baseRect.width else baseRect.height).toDp()
-                }
-                val xDp = with(density) { (if (vertical) 0f else rawStart).toDp() }
-                val yDp = with(density) { (if (vertical) rawStart else 0f).toDp() }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = xDp, y = yDp)
-                        .then(
-                            if (vertical) {
-                                Modifier.width(thicknessDp).height(lengthDp)
-                            } else {
-                                Modifier.width(lengthDp).height(thicknessDp)
-                            }
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val rawStart = if (dragging) dragStart.floatValue else indicatorStart.value
+                    val rawEnd = if (dragging) dragEnd.floatValue else indicatorEnd.value
+                    val length = (rawEnd - rawStart).coerceAtLeast(1f)
+                    val thickness = if (vertical) baseRect.width else baseRect.height
+                    val corner = CornerRadius(dockCorner.toPx(), dockCorner.toPx())
+                    if (vertical) {
+                        drawRoundRect(
+                            brush = indicatorFill,
+                            topLeft = Offset(0f, rawStart),
+                            size = Size(thickness, length),
+                            cornerRadius = corner
                         )
-                        .clip(indicatorShape)
-                        .background(indicatorFill)
-                )
+                    } else {
+                        drawRoundRect(
+                            brush = indicatorFill,
+                            topLeft = Offset(rawStart, 0f),
+                            size = Size(length, thickness),
+                            cornerRadius = corner
+                        )
+                    }
+                }
             }
             if (vertical) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) { dockItems() }
@@ -1982,7 +2277,7 @@ class MainActivity : ComponentActivity() {
                 )
                 .clip(shape)
                 .clickable { dialog = DialogState.Status }
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1991,8 +2286,8 @@ class MainActivity : ComponentActivity() {
                         contentDescription = if (connected) connectedIphoneName else "iPhone",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .width(112.dp)
-                            .height(132.dp)
+                            .width(80.dp)
+                            .height(94.dp)
                             .alpha(if (statusLevel == StatusLevel.OK) 1f else 0.45f)
                     )
                     Spacer(Modifier.width(16.dp))
@@ -2022,7 +2317,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
                     HeroStat("今日同步", stats.today, onSurface, secondary, Modifier.weight(1f))
                     HeroStat("记录应用", stats.apps, onSurface, secondary, Modifier.weight(1f))
@@ -2316,164 +2611,61 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------- lazy tabs
 
     private fun LazyListScope.settingsTabContent(backdrop: LayerBackdrop) {
-        item(key = "settings_groups") {
-            GlassCardBox(backdrop) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    SettingsNavRow(
-                        title = "通知与设备",
-                        summary = "通知去重、保存时长、常驻通知与设备名称",
-                        value = null,
-                        onClick = { settingsSubPage = SettingsSubPage.NOTIFICATIONS }
+        item(key = "settings_overview") {
+            SettingsOverviewContent(
+                backdrop = backdrop,
+                scrollableInPreview = false,
+                flipAutoInner = flipAutoInner,
+                onFlipAutoInnerChange = { checked ->
+                    flipAutoInner = checked
+                    saveConfig()
+                    toast(
+                        if (checked) "已开启：折叠时自动切换内屏桌面（请在LSPosed中勾选妙享桌面作用域）"
+                        else "已关闭折叠自动切换内屏桌面"
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingsNavRow(
-                        title = "连接与保活",
-                        summary = "后台保活与iPhone连接守护",
-                        value = null,
-                        onClick = { settingsSubPage = SettingsSubPage.CONNECTIVITY }
+                },
+                tabletSpoof = tabletSpoof,
+                onTabletSpoofChange = { checked ->
+                    tabletSpoof = checked
+                    saveConfig()
+                    toast(
+                        if (checked) "已开启平板解锁互联，重启设备后生效"
+                        else "已关闭平板解锁互联，重启设备后生效"
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingsNavRow(
-                        title = "通话与短信",
-                        summary = "默认拨号线路、自动录音与iPhone短信同步",
-                        value = null,
-                        onClick = { settingsSubPage = SettingsSubPage.CALL_SMS }
+                },
+                debugRepush = debugRepush,
+                onDebugRepushChange = { checked ->
+                    debugRepush = checked
+                    saveConfig()
+                    toast(
+                        if (checked) "已开启调试模式：服务重启后将重推全部通知"
+                        else "已关闭调试模式：重启后不再重推旧通知"
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingsNavRow(
-                        title = "外观与图标",
-                        summary = "界面外观、App Store图标库与自定义图标包",
-                        value = null,
-                        onClick = { settingsSubPage = SettingsSubPage.APPEARANCE }
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 14.dp)
-                    ) {
-                        GlassActionButton(
-                            text = if (pullingIcons) "正在拉取… $pullProgress/$pullTotal" else "手动拉取图标",
-                            backdrop = backdrop,
-                            accent = MiuixTheme.colorScheme.primary,
-                            enabled = !pullingIcons,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { startPullIcons() }
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "按当前App Store地区补全本机缺失的图标",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
+                },
+                showDebugModeSwitch = debugSwitchVisible,
+                versionLabel = versionLabel(),
+                updateChecking = updateChecking,
+                onCheckUpdate = { checkForUpdate() },
+                diagnosticExporting = diagnosticExporting,
+                onExportDiagnostics = { shareDiagnosticLogs() },
+                onOpenGithub = { openExternalUrl(GITHUB_REPO_URL) },
+                updateSourceLabel = when (updateSource) {
+                    1 -> "镜像仓库"
+                    2 -> "国内镜像"
+                    else -> "GitHub 主站"
+                },
+                onOpenUpdateSource = { settingsSubPage = SettingsSubPage.UPDATE_SOURCE },
+                onOpenNotifications = { settingsSubPage = SettingsSubPage.NOTIFICATIONS },
+                onOpenConnectivity = { settingsSubPage = SettingsSubPage.CONNECTIVITY },
+                onOpenCall = { settingsSubPage = SettingsSubPage.CALL },
+                onOpenSms = { settingsSubPage = SettingsSubPage.SMS },
+                onOpenInterface = { settingsSubPage = SettingsSubPage.INTERFACE },
+                onOpenIcons = { settingsSubPage = SettingsSubPage.ICONS },
+                showCoolapk = COOLAPK_PROFILE_URL.isNotEmpty(),
+                onOpenCoolapk = { openExternalUrl(COOLAPK_PROFILE_URL) },
+                onOpenQqGroup = { openQqGroup(QQ_GROUP_NUMBER) }
+            )
         }
-        item(key = "card_flip_desktop") {
-            GlassCardBox(backdrop) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    SettingSwitchRow(
-                        title = "折叠屏桌面",
-                        summary = "和iPhone互通桌面时，合盖后自动切到内屏桌面继续显示，展开或断开后恢复",
-                        extra = "仅限MIX Flip系列可用，普通设备及Fold请谨慎开启\n需在LSPosed中为模块勾选「妙享桌面」作用域",
-                        checked = flipAutoInner,
-                        onCheckedChange = { checked ->
-                            flipAutoInner = checked
-                            saveConfig()
-                            toast(
-                                if (checked) "已开启：折叠时自动切换内屏桌面（请在LSPosed中勾选妙享桌面作用域）"
-                                else "已关闭折叠自动切换内屏桌面"
-                            )
-                        }
-                    )
-                }
-            }
-        }
-        item(key = "card_debug") {
-            GlassCardBox(backdrop) {
-                SettingSwitchRow(
-                    title = "调试模式",
-                    summary = "重连后重新显示iPhone当前全部通知，并跳过去重；日常使用建议关闭",
-                    extra = "仅用于排查通知问题",
-                    checked = debugRepush,
-                    onCheckedChange = { checked ->
-                        debugRepush = checked
-                        saveConfig()
-                        toast(
-                            if (checked) "已开启调试模式：服务重启后将重推全部通知"
-                            else "已关闭调试模式：重启后不再重推旧通知"
-                        )
-                    }
-                )
-            }
-        }
-        item(key = "card_about_links") {
-            GlassCardBox(backdrop) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !updateChecking) { checkForUpdate() }
-                            .padding(horizontal = 18.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "检查更新",
-                                style = MiuixTheme.textStyles.headline2,
-                                color = MiuixTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "当前版本v${versionLabel()}",
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        SelectorChip(if (updateChecking) "检查中…" else "检查")
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingsNavRow(
-                        title = "反馈诊断日志",
-                        summary = "打包连接守护、通知投递与去重日志到 下载/MiLinkBridge，并可直接分享给作者",
-                        value = if (diagnosticExporting) "正在导出…" else null,
-                        enabled = !diagnosticExporting,
-                        onClick = { shareDiagnosticLogs() }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingsNavRow(
-                        title = "GitHub",
-                        summary = "查看项目源码、提交问题与下载最新版本",
-                        value = null,
-                        onClick = { openExternalUrl(GITHUB_REPO_URL) }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    SettingsNavRow(
-                        title = "检查更新来源",
-                        summary = null,
-                        value = when (updateSource) {
-                            1 -> "镜像仓库"
-                            2 -> "国内镜像"
-                            else -> "GitHub 主站"
-                        },
-                        onClick = { settingsSubPage = SettingsSubPage.UPDATE_SOURCE }
-                    )
-                    if (COOLAPK_PROFILE_URL.isNotEmpty()) {
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                        SettingsNavRow(
-                            title = "酷安主页",
-                            summary = "模块作者：酷安@倾城渐无色",
-                            value = null,
-                            onClick = { openExternalUrl(COOLAPK_PROFILE_URL) }
-                        )
-                    }
-                }
-            }
-        }
-        item(key = "footer_settings") { FooterNote() }
     }
 
     private fun LazyListScope.watchTabContent(backdrop: LayerBackdrop) {
@@ -2556,7 +2748,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        item(key = "title_watch_misc") { SectionHeader("通知与设备") }
+        item(key = "title_watch_misc") { SectionHeader("手表通知与设备") }
         item(key = "card_watch_misc") {
             GlassCardBox(backdrop) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -2902,678 +3094,217 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 柔光玻璃卡片：每张卡片都是一块采样页面背景的玻璃材质。 */
-    @Composable
-    private fun GlassCardBox(backdrop: LayerBackdrop, content: @Composable ColumnScope.() -> Unit) {
-        val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
-        val shape = remember { GlassShape(24.dp, smoothing = 0f) }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .glassPanel(
-                    backdrop = backdrop,
-                    shape = shape,
-                    style = GlassDefaults.style(isDark),
-                    material = GlassMaterials.puredThinGlass(isDark),
-                    stroke = GlassEdgeStrokes.forTheme(isDark),
-                    shading = false
-                )
-                .clip(shape),
-            content = content
-        )
-    }
-
-    /** 柔光玻璃按钮：与页面背景采样，用于次要操作（如导入图标包）。 */
-    @Composable
-    private fun GlassActionButton(
-        text: String,
-        backdrop: LayerBackdrop,
-        modifier: Modifier = Modifier,
-        accent: Color? = null,
-        enabled: Boolean = true,
-        onClick: () -> Unit
-    ) {
-        val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
-        val onSurface = MiuixTheme.colorScheme.onSurface
-        val shape = RoundedCornerShape(18.dp)
-        val background = accent ?: if (isDark) Color(0xFF2E2E30) else Color(0xFFE0E0E3)
-        Box(
-            modifier = modifier
-                .height(48.dp)
-                .clip(shape)
-                .then(
-                    if (accent == null) {
-                        Modifier.border(
-                            width = 1.dp,
-                            color = onSurface.copy(alpha = if (isDark) 0.14f else 0.10f),
-                            shape = shape
-                        )
-                    } else {
-                        Modifier
-                    }
-                )
-                .background(background.copy(alpha = if (enabled) 1f else 0.5f))
-                .clickable(enabled = enabled) { onClick() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = text,
-                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold),
-                color = if (accent != null) {
-                    Color.White.copy(alpha = if (enabled) 0.98f else 0.7f)
-                } else {
-                    onSurface.copy(alpha = if (enabled) 0.9f else 0.4f)
-                }
-            )
-        }
-    }
-
-    @Composable
-    private fun FooterNote() {
-        Text(
-            text = "通知记录仅保存在本机",
-            style = MiuixTheme.textStyles.footnote1,
-            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.48f),
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-        )
-    }
-
-    @Composable
-    private fun SelectorChip(text: String) {
-        val accent = if (MiuixTheme.colorScheme.background.luminance() < 0.5f) {
-            Color(0xFF7EA9FF)
-        } else {
-            Color(0xFF3482FF)
-        }
-        Box(
-            modifier = Modifier
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                .background(accent.copy(alpha = 0.12f))
-                .padding(horizontal = 11.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = text,
-                style = MiuixTheme.textStyles.footnote1,
-                color = accent,
-                maxLines = 1
-            )
-        }
-    }
-
-    @Composable
-    private fun SettingSwitchRow(
-        title: String,
-        summary: String?,
-        checked: Boolean,
-        onCheckedChange: (Boolean) -> Unit,
-        extra: String? = null,
-        enabled: Boolean = true,
-        onDisabledClick: (() -> Unit)? = null
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (enabled) 1f else 0.45f)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MiuixTheme.textStyles.headline2,
-                        color = MiuixTheme.colorScheme.onSurface
-                    )
-                    if (!summary.isNullOrEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = summary,
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        )
-                    }
-                    if (!extra.isNullOrEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = extra,
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(
-                    checked = checked,
-                    onCheckedChange = onCheckedChange,
-                    enabled = enabled
-                )
-            }
-            if (!enabled && onDisabledClick != null) {
-                // 盖一层点击区域，确保点到开关本身也能触发提示而不是被禁用控件吞掉
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clickable { onDisabledClick() }
-                )
-            }
-        }
-    }
-
-    /** 设置项右侧「当前值 + 向右箭头」，点击进入二级选项页。 */
-    @Composable
-    private fun SettingsNavRow(
-        title: String,
-        summary: String?,
-        value: String?,
-        onClick: () -> Unit,
-        enabled: Boolean = true,
-        onDisabledClick: (() -> Unit)? = null
-    ) {
-        val onSurface = MiuixTheme.colorScheme.onSurface
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (enabled) 1f else 0.45f)
-                .clickable(enabled = enabled || onDisabledClick != null) {
-                    if (enabled) onClick() else onDisabledClick?.invoke()
-                }
-                .padding(horizontal = 18.dp, vertical = 15.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MiuixTheme.textStyles.headline2,
-                    color = onSurface
-                )
-                if (!summary.isNullOrEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = summary,
-                        style = MiuixTheme.textStyles.body2,
-                        color = onSurface.copy(alpha = 0.62f)
-                    )
-                }
-            }
-            if (!value.isNullOrEmpty()) {
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = value,
-                    style = MiuixTheme.textStyles.body2,
-                    color = onSurface.copy(alpha = 0.62f),
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            ChevronRightGlyph(color = onSurface.copy(alpha = 0.36f))
-        }
-    }
-
-    private data class SubOption(
-        val title: String,
-        val summary: String?,
-        val selected: Boolean,
-        val onClick: () -> Unit,
-        val enabled: Boolean = true,
-        val onDisabledClick: (() -> Unit)? = null
-    )
-
     @Composable
     private fun NotificationSettingsPage(backdrop: LayerBackdrop) {
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                SettingSwitchRow(
-                    title = "通知去重",
-                    summary = "跳过本机已有的相同通知和重复推送的通知",
-                    checked = dedupEnabled,
-                    onCheckedChange = { checked ->
-                        dedupEnabled = checked
-                        saveConfig()
-                        toast(if (checked) "已开启通知去重" else "已关闭通知去重")
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "本地保存通知记录",
-                    summary = "设置通知记录在本机保存的天数（1–30 天），也可以改为永久保存",
-                    value = if (historyRetentionForever) "永久保存" else "${historyRetentionDays} 天",
-                    onClick = {
-                        retentionDraft = historyRetentionDays.toString()
-                        retentionForeverDraft = historyRetentionForever
-                        dialog = DialogState.HistoryRetention
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "通知标题中的设备名称",
-                    summary = "自定义通知标题竖线后显示的设备名称；留空则使用真实设备名",
-                    value = if (fromName.isEmpty()) "跟随设备名称" else fromName,
-                    onClick = {
-                        fromNameDraft = fromName
-                        dialog = DialogState.FromName
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { sendTestNotification() }
-                        .padding(horizontal = 18.dp, vertical = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "发送测试通知",
-                            style = MiuixTheme.textStyles.headline2,
-                            color = MiuixTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "直接模拟一条来自iPhone的通知（不经过iPhone），预览通知标题竖线后的设备名称和通知样式",
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    SelectorChip("发送")
-                }
+        NotificationSettingsContent(
+            backdrop = backdrop,
+            dedupEnabled = dedupEnabled,
+            historyRetentionForever = historyRetentionForever,
+            historyRetentionDays = historyRetentionDays,
+            fromName = fromName,
+            watchFeatureEnabled = watchFeatureEnabled,
+            statusNotifEnabled = statusNotifEnabled,
+            statusNotifTitle = statusNotifTitle,
+            statusNotifNameIphone = statusNotifNameIphone,
+            onDedupChange = { checked ->
+                dedupEnabled = checked
+                saveConfig()
+                toast(if (checked) "已开启通知去重" else "已关闭通知去重")
+            },
+            onHistoryRetentionClick = {
+                retentionDraft = historyRetentionDays.toString()
+                retentionForeverDraft = historyRetentionForever
+                dialog = DialogState.HistoryRetention
+            },
+            onFromNameClick = {
+                fromNameDraft = fromName
+                dialog = DialogState.FromName
+            },
+            onSendTestNotification = { sendTestNotification() },
+            onStatusNotifChange = { checked -> setStatusNotification(checked) },
+            onStatusTitleClick = {
+                statusEditDraft = statusNotifTitle
+                dialog = DialogState.StatusTitle
+            },
+            onStatusIphoneNameClick = {
+                statusEditDraft = statusNotifNameIphone
+                dialog = DialogState.StatusIphoneName
             }
-        }
-        Spacer(Modifier.height(12.dp))
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                SettingSwitchRow(
-                    title = "连接状态常驻通知",
-                    summary = if (watchFeatureEnabled) {
-                        "在通知栏常驻显示iPhone与Apple Watch的连接状态"
-                    } else {
-                        "在通知栏常驻显示iPhone的连接状态"
-                    },
-                    checked = statusNotifEnabled,
-                    onCheckedChange = { checked -> setStatusNotification(checked) }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "常驻通知标题",
-                    summary = "修改常驻通知标题；留空恢复默认",
-                    value = statusNotifTitle.ifEmpty { StatusNotificationService.DEFAULT_TITLE },
-                    onClick = {
-                        statusEditDraft = statusNotifTitle
-                        dialog = DialogState.StatusTitle
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "iPhone设备名称",
-                    summary = "修改常驻通知显示的名称；留空跟随设备",
-                    value = if (statusNotifNameIphone.isEmpty()) "跟随设备名称" else statusNotifNameIphone,
-                    onClick = {
-                        statusEditDraft = statusNotifNameIphone
-                        dialog = DialogState.StatusIphoneName
-                    }
-                )
-            }
-        }
+        )
     }
+
 
     @Composable
     private fun ConnectivitySettingsPage(backdrop: LayerBackdrop) {
         val context = this@MainActivity
-        val rootHint: () -> Unit = { toast("需要Root权限") }
-        GlassCardBox(backdrop) {
-            SettingsNavRow(
-                title = "后台保活",
-                summary = "让互联服务保持在后台运行\n可选择自动保活或手动设置",
-                value = keepAliveLabel(keepAliveMode),
-                onClick = {
-                    settingsSubPageReturn = SettingsSubPage.CONNECTIVITY
-                    settingsSubPage = SettingsSubPage.KEEP_ALIVE
-                }
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                SettingSwitchRow(
-                    title = "iPhone 蓝牙自动重连",
-                    summary = "连接断开时自动唤醒互联服务并尝试恢复",
-                    checked = guardEnabled,
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onCheckedChange = { checked ->
-                        guardEnabled = checked
-                        LinkGuard.setBoolean(context, LinkGuard.KEY_ENABLED, checked)
-                        LinkGuard.syncAsync(context)
-                        toast(
-                            if (checked) "已开启连接守护，恢复脚本已启动"
-                            else "已关闭连接守护"
-                        )
-                    }
+        ConnectivitySettingsContent(
+            backdrop = backdrop,
+            keepAliveLabel = keepAliveLabel(keepAliveMode),
+            guardEnabled = guardEnabled,
+            guardRestart = guardRestart,
+            guardBtToggle = guardBtToggle,
+            guardPauseCall = guardPauseCall,
+            notifyModeLabel = notifyModeLabel(guardNotifyModeIphone),
+            intervalLabel = guardIntervalLabel(guardIntervalIphone),
+            hasRoot = hasRoot,
+            onKeepAliveClick = {
+                settingsSubPageReturn = SettingsSubPage.CONNECTIVITY
+                settingsSubPage = SettingsSubPage.KEEP_ALIVE
+            },
+            onGuardEnabledChange = { checked ->
+                guardEnabled = checked
+                LinkGuard.setBoolean(context, LinkGuard.KEY_ENABLED, checked)
+                LinkGuard.syncAsync(context)
+                toast(
+                    if (checked) "已开启连接守护，恢复脚本已启动"
+                    else "已关闭连接守护"
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingSwitchRow(
-                    title = "重启互联服务",
-                    summary = "恢复时结束并重新拉起小米互联服务",
-                    extra = "先尝试唤醒服务，连续失败后才执行；执行时会短暂中断当前同步",
-                    checked = guardRestart,
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onCheckedChange = { checked ->
-                        guardRestart = checked
-                        LinkGuard.setBoolean(context, LinkGuard.KEY_RESTART, checked)
-                        LinkGuard.syncAsync(context)
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingSwitchRow(
-                    title = "关开蓝牙",
-                    summary = "前两步无效时关闭再打开蓝牙，会短暂断开其他蓝牙设备",
-                    checked = guardBtToggle,
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onCheckedChange = { checked ->
-                        guardBtToggle = checked
-                        LinkGuard.setBoolean(context, LinkGuard.KEY_BT_TOGGLE, checked)
-                        LinkGuard.syncAsync(context)
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingSwitchRow(
-                    title = "通话时暂停",
-                    summary = "通话期间不执行恢复动作",
-                    checked = guardPauseCall,
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onCheckedChange = { checked ->
-                        guardPauseCall = checked
-                        LinkGuard.setBoolean(context, LinkGuard.KEY_PAUSE_CALL, checked)
-                        LinkGuard.syncAsync(context)
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "iPhone连接状态改变通知",
-                    summary = null,
-                    value = notifyModeLabel(guardNotifyModeIphone),
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onClick = {
-                        settingsSubPageReturn = SettingsSubPage.CONNECTIVITY
-                        settingsSubPage = SettingsSubPage.GUARD_NOTIFY_IPHONE
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "检测间隔",
-                    summary = null,
-                    value = guardIntervalLabel(guardIntervalIphone),
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onClick = {
-                        settingsSubPageReturn = SettingsSubPage.CONNECTIVITY
-                        settingsSubPage = SettingsSubPage.GUARD_INTERVAL_IPHONE
-                    }
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        SectionHeader("通知测试")
-        GlassCardBox(backdrop) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        LinkGuard.sendTestNotification(context, "iPhone")
-                        toast("已发送iPhone测试通知，请留意通知栏")
-                    }
-                    .padding(horizontal = 18.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "测试iPhone通知",
-                        style = MiuixTheme.textStyles.headline2,
-                        color = MiuixTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "验证iPhone连接状态改变通知能否正常送达",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                SelectorChip("测试")
-            }
-        }
-        Spacer(Modifier.height(12.dp))
+            },
+            onGuardRestartChange = { checked ->
+                guardRestart = checked
+                LinkGuard.setBoolean(context, LinkGuard.KEY_RESTART, checked)
+                LinkGuard.syncAsync(context)
+            },
+            onGuardBtToggleChange = { checked ->
+                guardBtToggle = checked
+                LinkGuard.setBoolean(context, LinkGuard.KEY_BT_TOGGLE, checked)
+                LinkGuard.syncAsync(context)
+            },
+            onGuardPauseCallChange = { checked ->
+                guardPauseCall = checked
+                LinkGuard.setBoolean(context, LinkGuard.KEY_PAUSE_CALL, checked)
+                LinkGuard.syncAsync(context)
+            },
+            onNotifyModeClick = {
+                settingsSubPageReturn = SettingsSubPage.CONNECTIVITY
+                settingsSubPage = SettingsSubPage.GUARD_NOTIFY_IPHONE
+            },
+            onIntervalClick = {
+                settingsSubPageReturn = SettingsSubPage.CONNECTIVITY
+                settingsSubPage = SettingsSubPage.GUARD_INTERVAL_IPHONE
+            },
+            onSendTestNotification = {
+                LinkGuard.sendTestNotification(context, "iPhone")
+                toast("已发送iPhone测试通知，请留意通知栏")
+            },
+            onRootHint = { toast("需要Root权限") }
+        )
     }
 
+
     @Composable
-    private fun CallSmsSettingsPage(backdrop: LayerBackdrop) {
+    private fun CallSettingsPage(backdrop: LayerBackdrop) {
         val context = this@MainActivity
-        val rootHint: () -> Unit = { toast("需要Root权限") }
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                SettingSwitchRow(
-                    title = "iPhone通话自动录音",
-                    summary = "小米拨号器可直接经iPhone拨打电话，通话建立后自动切到小米并录音，挂断后保存到「音乐/MiLinkBridge通话录音」",
-                    extra = "需在LSPosed中为MiLinkBridge勾选com.android.bluetooth作用域并重启设备；录音文件仅保存在本机",
-                    checked = iphoneCallRecord,
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onCheckedChange = { checked ->
-                        iphoneCallRecord = checked
-                        LinkGuard.setCallRecordEnabled(context, checked)
-                        LinkGuard.syncCallRecorderAsync(context)
-                        toast(
-                            if (checked) "已开启iPhone通话自动录音"
-                            else "已关闭iPhone通话自动录音"
-                        )
-                    }
+        CallSettingsContent(
+            backdrop = backdrop,
+            iphoneCallRecord = iphoneCallRecord,
+            dialerIphoneSelector = dialerIphoneSelector,
+            defaultDialRoute = dialRouteLabel(defaultDialRoute),
+            hasRoot = hasRoot,
+            onDialerIphoneSelectorChange = { checked ->
+                dialerIphoneSelector = checked
+                saveConfig()
+                toast(
+                    if (checked) "已开启电话应用左上角选择iPhone"
+                    else "已关闭电话应用左上角选择iPhone"
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "当前默认拨号线路",
-                    summary = "小米拨号器没有手动选择号码时使用的线路；手动选择SIM卡时以拨号器为准",
-                    value = defaultDialRoute,
-                    onClick = { refreshDefaultDialRoute() }
+            },
+            onIphoneCallRecordChange = { checked ->
+                iphoneCallRecord = checked
+                LinkGuard.setCallRecordEnabled(context, checked)
+                LinkGuard.syncCallRecorderAsync(context)
+                toast(
+                    if (checked) "已开启iPhone通话自动录音"
+                    else "已关闭iPhone通话自动录音"
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingSwitchRow(
-                    title = "同步iPhone短信到系统短信",
-                    summary = "将iPhone收到的短信写入系统「信息」应用的收件箱",
-                    extra = "需Root权限；仅同步开启后新收到的短信",
-                    checked = smsSync,
-                    enabled = hasRoot,
-                    onDisabledClick = if (!hasRoot) rootHint else null,
-                    onCheckedChange = { checked ->
-                        smsSync = checked
-                        saveConfig()
-                        toast(
-                            if (checked) "已开启iPhone短信同步"
-                            else "已关闭iPhone短信同步"
-                        )
-                    }
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        GlassCardBox(backdrop) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        sendTestSmsNotification()
-                    }
-                    .padding(horizontal = 18.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "测试iPhone短信入库",
-                        style = MiuixTheme.textStyles.headline2,
-                        color = MiuixTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "模拟一条来自iPhone的短信，验证系统「信息」收件箱同步",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                SelectorChip("测试")
-            }
-        }
+            },
+            onDefaultDialRouteClick = {
+                settingsSubPageReturn = SettingsSubPage.CALL
+                settingsSubPage = SettingsSubPage.DEFAULT_DIAL_ROUTE
+            },
+            onRootHint = { toast("需要Root权限") }
+        )
     }
 
     @Composable
-    private fun AppearanceSettingsPage(backdrop: LayerBackdrop) {
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                SettingsNavRow(
-                    title = "外观模式",
-                    summary = null,
-                    value = themeLabel(themeMode),
-                    onClick = {
-                        settingsSubPageReturn = SettingsSubPage.APPEARANCE
-                        settingsSubPage = SettingsSubPage.THEME
-                    }
+    private fun SmsSettingsPage(backdrop: LayerBackdrop) {
+        val context = this@MainActivity
+        SmsSettingsContent(
+            backdrop = backdrop,
+            smsSync = smsSync,
+            hasRoot = hasRoot,
+            onSmsSyncChange = { checked ->
+                smsSync = checked
+                saveConfig()
+                toast(
+                    if (checked) "已开启iPhone短信同步"
+                    else "已关闭iPhone短信同步"
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingSwitchRow(
-                    title = "显示导航栏文字",
-                    summary = "在导航栏图标下方显示文字，关闭后只显示图标",
-                    checked = dockShowLabels,
-                    onCheckedChange = { checked ->
-                        dockShowLabels = checked
-                        prefs().edit().putBoolean(KEY_DOCK_LABELS, checked).apply()
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingSwitchRow(
-                    title = "锁定竖屏",
-                    summary = "使用本应用时保持竖屏；关闭后跟随系统旋转，横屏时Dock会靠在左侧",
-                    checked = lockPortrait,
-                    onCheckedChange = { checked ->
-                        lockPortrait = checked
-                        prefs().edit().putBoolean(KEY_LOCK_PORTRAIT, checked).apply()
-                        applyOrientation()
-                        toast(if (checked) "已锁定竖屏" else "已允许自动旋转")
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "APP背景",
-                    summary = null,
-                    value = bgModeLabel(bgMode),
-                    onClick = {
-                        settingsSubPageReturn = SettingsSubPage.APPEARANCE
-                        settingsSubPage = SettingsSubPage.BACKGROUND
-                    }
-                )
+            },
+            onSendTestSms = { sendTestSmsNotification() },
+            onRootHint = { toast("需要Root权限") }
+        )
+    }
+
+
+    @Composable
+    private fun InterfaceSettingsPage(backdrop: LayerBackdrop) {
+        InterfaceSettingsContent(
+            backdrop = backdrop,
+            themeLabel = themeLabel(themeMode),
+            dockShowLabels = dockShowLabels,
+            lockPortrait = lockPortrait,
+            bgModeLabel = bgModeLabel(bgMode),
+            onThemeClick = {
+                settingsSubPageReturn = SettingsSubPage.INTERFACE
+                settingsSubPage = SettingsSubPage.THEME
+            },
+            onDockShowLabelsChange = { checked ->
+                dockShowLabels = checked
+                prefs().edit().putBoolean(KEY_DOCK_LABELS, checked).apply()
+            },
+            onLockPortraitChange = { checked ->
+                lockPortrait = checked
+                prefs().edit().putBoolean(KEY_LOCK_PORTRAIT, checked).apply()
+                applyOrientation()
+                toast(if (checked) "已锁定竖屏" else "已允许自动旋转")
+            },
+            onBackgroundClick = {
+                settingsSubPageReturn = SettingsSubPage.INTERFACE
+                settingsSubPage = SettingsSubPage.BACKGROUND
             }
-        }
-        Spacer(Modifier.height(12.dp))
-        SectionHeader("图标资源")
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Text(
-                        text = "App Store图标库",
-                        style = MiuixTheme.textStyles.headline2,
-                        color = MiuixTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "按iOS包名从App Store下载官方图标并保存在本机",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
-                }
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingSwitchRow(
-                    title = "自动拉取图标",
-                    summary = "有新应用时自动补全图标，与本机重复的应用直接使用本机图标；受iOS系统限制，首次推送通知无法显示图标，下次通知即可正常显示",
-                    checked = autoIconEnabled,
-                    onCheckedChange = { checked ->
-                        autoIconEnabled = checked
-                        saveConfig()
-                        toast(
-                            if (checked) "已开启自动拉取图标（先中国大陆，后美国）"
-                            else "已关闭自动拉取图标"
-                        )
-                        if (checked) autoFetchIconsIfNeeded()
-                    }
+        )
+    }
+
+    @Composable
+    private fun IconSettingsPage(backdrop: LayerBackdrop) {
+        IconSettingsContent(
+            backdrop = backdrop,
+            autoIconEnabled = autoIconEnabled,
+            regionLabel = regionName(appStoreRegion),
+            regionCountLabel = "${appStoreRegions.size} 个地区",
+            pullingIcons = pullingIcons,
+            pullProgress = pullProgress,
+            pullTotal = pullTotal,
+            importingPack = importingPack,
+            customPackCount = customPackCount,
+            onAutoIconChange = { checked ->
+                autoIconEnabled = checked
+                saveConfig()
+                toast(
+                    if (checked) "已开启自动拉取图标（按地区优先级依次尝试）"
+                    else "已关闭自动拉取图标"
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                SettingsNavRow(
-                    title = "App Store地区",
-                    summary = null,
-                    value = regionName(appStoreRegion),
-                    onClick = {
-                        settingsSubPageReturn = SettingsSubPage.APPEARANCE
-                        settingsSubPage = SettingsSubPage.REGION
-                    }
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-                Text(
-                    text = "自定义图标包",
-                    style = MiuixTheme.textStyles.headline2,
-                    color = MiuixTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "导入ZIP图标包，图片文件名即iOS包名\n（如com.tencent.xin.png）\n支持PNG/JPG/WEBP，自定义图标优先使用",
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    GlassActionButton(
-                        text = if (importingPack) "正在导入…" else "导入ZIP图标包",
-                        backdrop = backdrop,
-                        accent = MiuixTheme.colorScheme.primary,
-                        enabled = !importingPack,
-                        modifier = Modifier.weight(1f),
-                        onClick = { openIconPackPicker() }
-                    )
-                    if (customPackCount > 0) {
-                        Spacer(Modifier.width(10.dp))
-                        TextButton(
-                            text = "清除",
-                            onClick = { dialog = DialogState.ClearCustomPack }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (customPackCount > 0) {
-                        "已导入 ${customPackCount}个自定义图标（优先于已安装应用图标与在线图标）"
-                    } else {
-                        "尚未导入自定义图标包"
-                    },
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                    textAlign = if (customPackCount == 0) TextAlign.Center else TextAlign.Start,
-                    modifier = if (customPackCount == 0) Modifier.fillMaxWidth() else Modifier
-                )
-            }
-        }
+                if (checked) autoFetchIconsIfNeeded()
+            },
+            onRegionClick = {
+                settingsSubPageReturn = SettingsSubPage.ICONS
+                settingsSubPage = SettingsSubPage.REGION
+            },
+            onPullIcons = { startPullIcons() },
+            onImportIcons = { openIconPackPicker() },
+            onClearCustomPack = { dialog = DialogState.ClearCustomPack }
+        )
     }
 
     @Composable
@@ -3590,26 +3321,81 @@ class MainActivity : ComponentActivity() {
                 ConnectivitySettingsPage(backdrop)
                 return
             }
-            SettingsSubPage.CALL_SMS -> {
-                CallSmsSettingsPage(backdrop)
+            SettingsSubPage.CALL -> {
+                CallSettingsPage(backdrop)
                 return
             }
-            SettingsSubPage.APPEARANCE -> {
-                AppearanceSettingsPage(backdrop)
+            SettingsSubPage.SMS -> {
+                SmsSettingsPage(backdrop)
+                return
+            }
+            SettingsSubPage.INTERFACE -> {
+                InterfaceSettingsPage(backdrop)
+                return
+            }
+            SettingsSubPage.ICONS -> {
+                IconSettingsPage(backdrop)
                 return
             }
             else -> Unit
         }
 
-        val options: List<SubOption> = when (subPage) {
-            SettingsSubPage.NOTIFICATIONS, SettingsSubPage.CONNECTIVITY, SettingsSubPage.CALL_SMS, SettingsSubPage.APPEARANCE -> emptyList()
+        val options: List<SettingsOption> = when (subPage) {
+            SettingsSubPage.NOTIFICATIONS, SettingsSubPage.CONNECTIVITY,
+            SettingsSubPage.CALL, SettingsSubPage.SMS,
+            SettingsSubPage.INTERFACE, SettingsSubPage.ICONS,
+            SettingsSubPage.REGION, SettingsSubPage.REGION_PICKER -> emptyList()
+            SettingsSubPage.DEFAULT_DIAL_ROUTE -> buildList {
+                val saveRouteChoice: (String, String) -> Unit = { route, label ->
+                    defaultDialRoute = route
+                    saveConfig()
+                    toast("默认拨号线路：$label")
+                }
+                add(
+                    SettingsOption(
+                        title = "自动（优先 iPhone）",
+                        summary = "iPhone连接时经iPhone拨出，未连接时自动使用本机SIM卡",
+                        selected = defaultDialRoute == BridgeContract.DIAL_ROUTE_AUTO,
+                        onClick = { saveRouteChoice(BridgeContract.DIAL_ROUTE_AUTO, "自动（优先 iPhone）") }
+                    )
+                )
+                add(
+                    SettingsOption(
+                        title = "始终iPhone",
+                        summary = "始终经 iPhone 拨出；iPhone未连接时拨号会提示",
+                        selected = defaultDialRoute == BridgeContract.DIAL_ROUTE_IPHONE,
+                        onClick = { saveRouteChoice(BridgeContract.DIAL_ROUTE_IPHONE, "始终iPhone") }
+                    )
+                )
+                if (dialSimOptions.isEmpty()) {
+                    add(
+                        SettingsOption(
+                            title = "本机SIM卡",
+                            summary = "使用本机 SIM 卡拨出；双卡时使用系统默认 SIM 卡",
+                            selected = defaultDialRoute == BridgeContract.DIAL_ROUTE_SIM_AUTO,
+                            onClick = { saveRouteChoice(BridgeContract.DIAL_ROUTE_SIM_AUTO, "本机SIM卡") }
+                        )
+                    )
+                } else {
+                    for ((slot, name) in dialSimOptions) {
+                        val title = if (name.isNotEmpty()) "SIM 卡 ${slot + 1}・$name" else "SIM 卡 ${slot + 1}"
+                        add(
+                            SettingsOption(
+                                title = title,
+                                summary = "使用该 SIM 卡拨出",
+                                selected = defaultDialRoute == "${BridgeContract.DIAL_ROUTE_SIM_PREFIX}$slot",
+                                onClick = { saveRouteChoice("${BridgeContract.DIAL_ROUTE_SIM_PREFIX}$slot", title) }
+                            )
+                        )
+                    }
+                }
+            }
             SettingsSubPage.THEME -> {
-                val summaries = arrayOf("跟随系统自动切换", "始终使用浅色", "始终使用深色")
                 val current = THEME_VALUES.indexOf(themeMode).coerceAtLeast(0)
                 THEME_VALUES.indices.map { index ->
-                    SubOption(
+                    SettingsOption(
                         title = THEME_NAMES[index],
-                        summary = summaries[index],
+                        summary = null,
                         selected = index == current,
                         onClick = {
                             val chosen = THEME_VALUES[index]
@@ -3620,35 +3406,20 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            SettingsSubPage.REGION -> {
-                val current = REGION_CODES.indexOf(IconStore.normalizeRegion(appStoreRegion)).coerceAtLeast(0)
-                REGION_CODES.indices.map { index ->
-                    SubOption(
-                        title = REGION_NAMES[index],
-                        summary = if (index == current) "当前用于拉取App Store图标" else null,
-                        selected = index == current,
-                        onClick = {
-                            appStoreRegion = IconStore.normalizeRegion(REGION_CODES[index])
-                            saveConfig()
-                            toast("已切换App Store地区：${REGION_NAMES[index]}")
-                        }
-                    )
-                }
-            }
             SettingsSubPage.KEEP_ALIVE -> {
                 val currentIndex = when (keepAliveMode) {
                     RootKeepAlive.MODE_ROOT -> 1
                     RootKeepAlive.MODE_MANUAL -> 2
                     else -> 0
                 }
-                val titles = arrayOf("关闭", "自动保活", "手动设置")
-                val summaries = arrayOf(
+                val titles = arrayOf("关闭", "自动保活（Root 模式）", "手动设置")
+                val summaries: Array<String?> = arrayOf(
                     "不使用额外的保活方式",
-                    "自动把互联服务加入白名单并允许后台运行",
+                    null,
                     "按引导在系统设置里逐项开启"
                 )
                 titles.indices.map { index ->
-                    SubOption(
+                    SettingsOption(
                         title = titles[index],
                         summary = summaries[index],
                         selected = index == currentIndex,
@@ -3672,7 +3443,7 @@ class MainActivity : ComponentActivity() {
             SettingsSubPage.GUARD_NOTIFY_IPHONE -> {
                 val labels = arrayOf("不通知", "断开时通知", "恢复时通知", "断开和恢复时都通知")
                 labels.indices.map { mode ->
-                    SubOption(
+                    SettingsOption(
                         title = labels[mode],
                         summary = null,
                         selected = guardNotifyModeIphone == mode,
@@ -3688,7 +3459,7 @@ class MainActivity : ComponentActivity() {
             SettingsSubPage.GUARD_NOTIFY_WATCH -> {
                 val labels = arrayOf("不通知", "断开时通知", "恢复时通知", "断开和恢复时都通知")
                 labels.indices.map { mode ->
-                    SubOption(
+                    SettingsOption(
                         title = labels[mode],
                         summary = null,
                         selected = guardNotifyModeWatch == mode,
@@ -3705,9 +3476,9 @@ class MainActivity : ComponentActivity() {
                 val isIphone = subPage == SettingsSubPage.GUARD_INTERVAL_IPHONE
                 val currentInterval = if (isIphone) guardIntervalIphone else guardIntervalWatch
                 listOf(0, 1, 2, 5).map { minutes ->
-                    SubOption(
+                    SettingsOption(
                         title = if (minutes == 0) "实时监测" else "${minutes} 分钟",
-                        summary = if (minutes == 0) "每10秒检测一次，需要后台持续运行，会明显增加耗电" else null,
+                        summary = if (minutes == 0) "每 10 秒检测一次，需要后台持续运行，会明显增加耗电" else null,
                         selected = currentInterval == minutes,
                         onClick = {
                             if (isIphone) {
@@ -3728,7 +3499,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             SettingsSubPage.UPDATE_SOURCE -> listOf(
-                SubOption(
+                SettingsOption(
                     title = "GitHub 主站",
                     summary = "直接从 GitHub 原仓库获取最新版本",
                     selected = updateSource == UpdateChecker.SOURCE_MAIN,
@@ -3738,7 +3509,7 @@ class MainActivity : ComponentActivity() {
                         toast("检查更新来源：GitHub 主站")
                     }
                 ),
-                SubOption(
+                SettingsOption(
                     title = "镜像仓库",
                     summary = "从 LSPosed 镜像仓库获取最新版本",
                     selected = updateSource == UpdateChecker.SOURCE_LSP,
@@ -3748,7 +3519,7 @@ class MainActivity : ComponentActivity() {
                         toast("检查更新来源：镜像仓库")
                     }
                 ),
-                SubOption(
+                SettingsOption(
                     title = "国内镜像",
                     summary = "通过 gh-proxy 加速访问 GitHub",
                     selected = updateSource == UpdateChecker.SOURCE_CN,
@@ -3760,9 +3531,9 @@ class MainActivity : ComponentActivity() {
                 )
             )
             SettingsSubPage.BACKGROUND -> listOf(
-                SubOption(
+                SettingsOption(
                     title = "默认",
-                    summary = "使用默认渐变光晕背景",
+                    summary = "使用模块默认的渐变光晕背景",
                     selected = bgMode == BG_DEFAULT,
                     onClick = {
                         bgMode = BG_DEFAULT
@@ -3770,83 +3541,26 @@ class MainActivity : ComponentActivity() {
                         toast("已切换背景：默认")
                     }
                 ),
-                SubOption(
-                    title = "纯白 / 纯黑",
+                SettingsOption(
+                    title = "纯白/纯黑",
                     summary = "浅色模式为纯白，深色模式为纯黑",
                     selected = bgMode == BG_SOLID,
                     onClick = {
                         bgMode = BG_SOLID
                         prefs().edit().putString(KEY_BG_MODE, BG_SOLID).apply()
-                        toast("已切换背景：纯白 / 纯黑")
+                        toast("已切换背景：纯白/纯黑")
                     }
                 ),
-                SubOption(
+                SettingsOption(
                     title = "自定义图片",
-                    summary = if (bgMode == BG_IMAGE) "当前使用自定义图片，点击可更换" else "从相册选择一张图片作为APP背景",
+                    summary = if (bgMode == BG_IMAGE) "当前使用自定义图片，点击可更换" else "从相册选择一张图片作为 APP 背景",
                     selected = bgMode == BG_IMAGE,
                     onClick = { bgImageLauncher.launch("image/*") }
                 )
             )
         }
 
-        GlassCardBox(backdrop) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                for (index in options.indices) {
-                    val option = options[index]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .alpha(if (option.enabled) 1f else 0.45f)
-                            .clickable(enabled = option.enabled || option.onDisabledClick != null) {
-                                if (option.enabled) option.onClick() else option.onDisabledClick?.invoke()
-                            }
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = option.title,
-                                style = MiuixTheme.textStyles.headline2,
-                                color = onSurface
-                            )
-                            if (!option.summary.isNullOrEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = option.summary,
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = onSurface.copy(alpha = 0.62f)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        if (option.selected) {
-                            CheckGlyph(color = accent)
-                        } else {
-                            Spacer(Modifier.size(20.dp))
-                        }
-                    }
-                    if (index != options.lastIndex) {
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
-                    }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun ChevronRightGlyph(color: Color) {
-        Canvas(modifier = Modifier.size(18.dp)) {
-            val path = Path().apply {
-                moveTo(size.width * 0.34f, size.height * 0.22f)
-                lineTo(size.width * 0.66f, size.height * 0.5f)
-                lineTo(size.width * 0.34f, size.height * 0.78f)
-            }
-            drawPath(
-                path = path,
-                color = color,
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-        }
+        SettingsOptionsContent(backdrop = backdrop, options = options)
     }
 
     @Composable
@@ -4037,12 +3751,12 @@ class MainActivity : ComponentActivity() {
         when (current) {
             DialogState.ManualKeepAlive -> GlassDialog(
                 title = "手动设置后台保活",
-                summary = "按下面步骤在系统设置里手动允许后台运行：\n\n"
+                summary = "请按下方步骤在系统设置里手动允许后台运行：\n\n"
                         + "1. 打开「小米互联服务」的应用信息 → 省电策略 / 电池 → 设为「无限制」，自启动设为允许\n"
                         + "2. 打开「MiLink Bridge」的应用信息，同样设为「无限制」并允许自启动\n"
                         + "3. 电池优化里把这两个应用设为「不优化」\n"
-                        + "4. 在最近任务里给它们加锁，避免被一键清理\n\n"
-                        + "不同系统版本的菜单名称可能略有差异，也可以点下方按钮直接打开对应的应用信息页",
+                        + "4. 在最近任务里锁定两个应用，避免被一键清理\n\n"
+                        + "不同系统版本的菜单名称可能略有差异，可点击下方按钮直接打开对应应用信息页",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -4105,7 +3819,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.ClearCustomPack -> GlassDialog(
                 title = "清除自定义图标包",
-                summary = "将删除已导入的 ${customPackCount}个自定义图标，恢复使用已安装应用图标、缓存与在线图标",
+                summary = "将删除已导入的 ${customPackCount} 个自定义图标，恢复使用已安装应用图标、缓存与在线图标",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -4311,7 +4025,7 @@ class MainActivity : ComponentActivity() {
                 val onSurface = MiuixTheme.colorScheme.onSurface
                 GlassDialog(
                     title = "本地保存通知记录",
-                    summary = "填写保存天数（1–30 天），也可以改为永久保存；超出期限的记录会自动清理",
+                    summary = "填写保存天数（1–30 天）；超出期限的记录会自动清理",
                     show = true,
                     backdrop = backdrop,
                     onDismissRequest = { dialog = null }
@@ -4428,17 +4142,17 @@ class MainActivity : ComponentActivity() {
                 val dialogTitle = when {
                     isTitle -> "常驻通知标题"
                     isWatch -> "Apple Watch设备名称"
-                    else -> "iPhone设备名称"
+                    else -> "iPhone 设备名称"
                 }
                 val dialogSummary = when {
                     isTitle -> "修改常驻通知标题；留空恢复默认"
                     isWatch -> "修改常驻通知显示的Apple Watch名称；留空跟随设备型号"
-                    else -> "修改常驻通知显示的iPhone名称；留空跟随设备名称"
+                    else -> "修改常驻通知显示的 iPhone 名称；留空跟随设备名称"
                 }
                 val placeholder = when {
                     isTitle -> "默认：MiLink Bridge（留空恢复默认）"
                     isWatch -> "例如：我的手表（留空跟随设备型号）"
-                    else -> "例如：我的iPhone（留空跟随设备名称）"
+                    else -> "例如：我的 iPhone（留空跟随设备名称）"
                 }
                 GlassDialog(
                     title = dialogTitle,
@@ -4524,7 +4238,7 @@ class MainActivity : ComponentActivity() {
             }
             DialogState.FromName -> GlassDialog(
                 title = "通知标题中的设备名称",
-                summary = "修改后，新收到的iPhone通知标题竖线后的设备名称会改用这里的名称；留空则使用设备真实名称",
+                summary = "修改后，新收到的 iPhone 通知标题竖线后的设备名称会改用这里的名称；留空则使用设备真实名称",
                 show = true,
                 backdrop = backdrop,
                 onDismissRequest = { dialog = null }
@@ -4561,9 +4275,11 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    val previewName = fromNameDraft.trim().ifEmpty { "iPhone 17 Pro Max" }
+                    val previewName = fromNameDraft.trim().ifEmpty {
+                        connectedIphoneName.ifBlank { "iPhone" }
+                    }
                     Text(
-                        text = "预览：测试消息  |  $previewName",
+                        text = "预览：测试消息 | $previewName",
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                     )
@@ -4690,6 +4406,8 @@ class MainActivity : ComponentActivity() {
         private const val GITHUB_REPO_URL = "https://github.com/QinWuse/MiLinkBridge"
         // 填入酷安主页链接后即可在设置页底部显示入口，例如 https://www.coolapk.com/u/xxxxx
         private const val COOLAPK_PROFILE_URL = "https://www.coolapk.com/u/3005970"
+        private const val QQ_GROUP_NUMBER = "1132756664"
+        private const val QQ_PACKAGE = "com.tencent.mobileqq"
         private const val REQ_POST_NOTIFICATIONS = 1001
         private const val THEME_SYSTEM = "system"
         private const val THEME_LIGHT = "light"
@@ -4700,10 +4418,7 @@ class MainActivity : ComponentActivity() {
 
         private const val MI_LINK_PACKAGE = "com.milink.service"
         private const val XIAOMI_HYPER_CONNECT_APP_ID = "com.xiaomi.hyperConnect"
-        private val REGION_CODES = arrayOf("cn", "hk", "tw", "us", "jp", "kr", "sg", "gb", "de", "fr")
-        private val REGION_NAMES = arrayOf(
-            "中国大陆 (CN)", "中国香港 (HK)", "中国台湾 (TW)", "美国 (US)", "日本 (JP)",
-            "韩国 (KR)", "新加坡 (SG)", "英国 (GB)", "德国 (DE)", "法国 (FR)"
-        )
+        private const val REGION_PAGE_CHUNK_SIZE = 12
     }
 }
+
