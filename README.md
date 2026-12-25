@@ -4,7 +4,7 @@
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
+![Version](https://img.shields.io/badge/version-1.1.1-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
@@ -169,7 +169,7 @@ Hook 按作用域与进程拆分：
 
 ### 主界面
 
-- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.1.0 (0037)`），滚动时渐进模糊下方内容。状态卡片依次显示「模块运行中」（绿色指示灯）、更新时间、「iPhone 型号 · 正在同步通知」（未连接时显示「iPhone未连接」并整行标红）、「Apple Watch 型号 · 正在同步通知 / 未连接」；关闭 Apple Watch 功能后不再显示手表行。
+- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.1.1 (0038)`），滚动时渐进模糊下方内容。状态卡片依次显示「模块运行中」（绿色指示灯）、更新时间、「iPhone 型号 · 正在同步通知」（未连接时显示「iPhone未连接」并整行标红）、「Apple Watch 型号 · 正在同步通知 / 未连接」；关闭 Apple Watch 功能后不再显示手表行。
 - **悬浮 Dock 栏**：柔光玻璃材质的悬浮导航，分为「模块设置」「手表连接」「应用开关」「通知历史」四个等宽标签，图标在上、文字在下；滑块可按住左右拖动切换，也可直接点按。打开应用默认停在「模块设置」。竖屏时悬浮在屏幕底部，横屏时自动停靠到屏幕左侧并变为竖排。
 - **模块设置**：分为「通知与设备」「连接与保活」「通话与短信」「外观与图标」四组，高级与关于项保持独立；「手动拉取图标」直接接在「外观与图标」下方，「折叠屏桌面」单独成卡。
 - **应用开关与通知历史**：顶部使用小米互联服务内置 iPhone 图标的同步卡片，显示同步状态、当前 iPhone 型号以及今日同步 / 记录应用 / 已拦截统计。
@@ -347,6 +347,10 @@ Windows 下路径示例：`sdk.dir=F\:\\Sdk`。
 **Q：能读取 iPhone 上装了哪些应用吗？**
 - 不能。ANCS 不暴露应用列表，模块只能在通知到达时拿到对应 bundle id。
 
+**Q：连接或断开时没有通知、常驻通知会消失，或通知去重没有效果？**
+- v1.1.1 已修复 HyperOS Greezer 冻结应用时丢弃连接状态改变通知的问题；如仍遇到，可在「模块设置 › 反馈诊断日志」点击导出，把生成的 zip 发给作者排查。
+- 日志会同时保存到「下载/MiLinkBridge/MiLinkBridge-log-日期时间.zip」，可直接通过系统分享面板发送到 GitHub、微信或邮箱；也可以在 [GitHub Issues](https://github.com/QinWuse/MiLinkBridge/issues) 新建问题并上传附件。
+- 建议在问题复现后 5 分钟内导出；压缩包包含连接守护日志、模块相关 logcat、通知渠道与常驻服务状态、去重指纹库大小等，不含通知正文、短信正文或联系人。
 **Q：状态卡片显示模块未激活？**
 - 模块心跳由 Hook 进程每 30 秒写入一次，刚启用或刚重启后需等待片刻；若一直未激活，检查 LSPosed 作用域与模块是否真正加载到 `com.milink.service`。
 

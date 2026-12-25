@@ -121,9 +121,17 @@ final class ObserveHooks {
                             }
                             Object handler = chain.getThisObject();
                             Context context = handler == null ? null : handlerContext(handler);
+                            if (context == null) context = BridgeClient.peekContext();
+                            if (context == null) context = currentApplicationContext();
                             if (context != null && BridgeClient.isDedupEnabled(context)) {
                                 BridgeClient.recordLocalNotification(
                                         context, sbn.getPackageName(), title, text);
+                                Log.i(TAG, "[OUT-post] local-record pkg=" + sbn.getPackageName()
+                                        + " titleLen=" + length(title)
+                                        + " textLen=" + length(text));
+                            } else if (context == null) {
+                                Log.w(TAG, "[OUT-post] local-record skipped: context unavailable pkg="
+                                        + sbn.getPackageName());
                             }
                         }
                     }
@@ -335,11 +343,29 @@ final class ObserveHooks {
             boolean bridgeTest = isBridgeTestNotification(title, subtitle, message);
 
             Context context = null;
+            String contextSource = "presenter";
+            Throwable contextError = null;
             try {
                 Object presenter = chain.getThisObject();
                 if (presenter != null) context = presenterContext(presenter);
             } catch (Throwable error) {
-                Log.w(TAG, "[IN-present] context lookup failed: " + error);
+                contextError = error;
+            }
+            if (context == null) {
+                context = BridgeClient.peekContext();
+                contextSource = "peek";
+            }
+            if (context == null) {
+                context = currentApplicationContext();
+                contextSource = "application";
+            }
+            if (contextError != null) {
+                Log.w(TAG, "[IN-present] context lookup failed, fallback=" + contextSource
+                        + ": " + contextError);
+            } else if (context == null) {
+                Log.w(TAG, "[IN-present] context unavailable: filters/dedup/history skipped");
+            } else if (!"presenter".equals(contextSource)) {
+                Log.i(TAG, "[IN-present] context fallback=" + contextSource);
             }
 
             // Any ANCS notification means the iPhone is actively connected.
@@ -366,15 +392,17 @@ final class ObserveHooks {
             // recent, newly arrived notifications are shown. Debug mode skips
             // this filter together with dedup.
             long now = System.currentTimeMillis();
+            String fingerprint = NotificationDedup.fingerprint(deviceId, appId, date,
+                    title, subtitle, message, messageType, verifyCode,
+                    positiveLabel, negativeLabel);
+            String fp = NotificationDedup.shortFingerprint(fingerprint);
             if (BridgeConfig.ENABLE_DEDUP && dedupActive
                     && NotificationDedup.isHistorical(date, now)) {
-                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, date,
-                        title, subtitle, message, messageType, verifyCode,
-                        positiveLabel, negativeLabel);
                 NotificationDedup.isDuplicateAndMark(context, fingerprint);
                 Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(old-repush)"
                         + "(uid=" + uid + ", date=" + date
                         + ", ageMs=" + NotificationDedup.ageMs(date, now)
+                        + ", fp=" + fp
                         + ", titleLen=" + length(title)
                         + ", textLen=" + length(message) + ")");
                 return null;
@@ -383,18 +411,16 @@ final class ObserveHooks {
             if (BridgeConfig.ENABLE_LOCAL_DEDUP && dedupActive
                     && NotificationDedup.isDuplicateOfLocal(context, appId, title, message)) {
                 Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(local-duplicate)"
-                        + "(uid=" + uid + ", titleLen=" + length(title)
+                        + "(uid=" + uid + ", fp=" + fp + ", titleLen=" + length(title)
                         + ", textLen=" + length(message) + ")");
                 return null;
             }
 
             if (BridgeConfig.ENABLE_DEDUP && dedupActive) {
-                String fingerprint = NotificationDedup.fingerprint(deviceId, appId, date,
-                        title, subtitle, message, messageType, verifyCode,
-                        positiveLabel, negativeLabel);
                 if (NotificationDedup.isDuplicateAndMark(context, fingerprint)) {
                     Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(duplicate uid=" + uid
-                            + ", date=" + date + ", titleLen=" + length(title)
+                            + ", date=" + date + ", fp=" + fp
+                            + ", titleLen=" + length(title)
                             + ", textLen=" + length(message) + ")");
                     return null;
                 }
@@ -403,6 +429,9 @@ final class ObserveHooks {
             Object result = chain.proceed();
             Log.i(TAG, "[IN-present] app=" + appId + " -> shown(uid=" + uid
                     + ", date=" + date + ", ageMs=" + NotificationDedup.ageMs(date, now)
+                    + ", dedup=" + (dedupActive ? "on" : "off")
+                    + ", ctx=" + contextSource
+                    + ", fp=" + fp
                     + ", titleLen=" + length(title) + ", textLen=" + length(message)
                     + ", device=" + device + ")");
             if (context != null) {

@@ -72,6 +72,16 @@ final class NotificationDedup {
      * marks it and returns false. The whole check-and-mark is synchronized so
      * concurrent deliveries cannot slip through together.
      */
+    static String shortFingerprint(String fingerprint) {
+        if (fingerprint == null || fingerprint.isEmpty()) return "?";
+        return fingerprint.length() <= 10 ? fingerprint : fingerprint.substring(0, 10);
+    }
+
+    /**
+     * Returns true when the fingerprint has already been marked. Otherwise
+     * marks it and returns false. The whole check-and-mark is synchronized so
+     * concurrent deliveries cannot slip through together.
+     */
     static boolean isDuplicateAndMark(Context context, String fingerprint) {
         if (context == null || fingerprint == null || fingerprint.isEmpty()) return false;
         synchronized (LOCK) {
@@ -100,7 +110,12 @@ final class NotificationDedup {
                         editor.remove(entries.get(i).getKey());
                     }
                 }
-                editor.apply();
+                // commit() instead of apply(): MiLink can be killed and restarted
+                // immediately after a reconnect, so the fingerprint must be on disk
+                // before the next delivery checks the store.
+                if (!editor.commit()) {
+                    Log.w(TAG, "[dedup] fingerprint commit failed");
+                }
                 return false;
             } catch (Throwable error) {
                 Log.w(TAG, "[dedup] state update failed: " + error);

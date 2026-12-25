@@ -267,6 +267,7 @@ class MainActivity : ComponentActivity() {
     private var updateDownloading by mutableStateOf(false)
     private var updateProgress by mutableFloatStateOf(0f)
     private var updateSource by mutableIntStateOf(0)
+    private var diagnosticExporting by mutableStateOf(false)
     private var dialog by mutableStateOf<DialogState?>(null)
     private var settingsSubPage by mutableStateOf<SettingsSubPage?>(null)
     private var settingsSubPageReturn by mutableStateOf<SettingsSubPage?>(null)
@@ -569,6 +570,47 @@ class MainActivity : ComponentActivity() {
         } catch (error: Throwable) {
             toast("发送失败：${error.message ?: error.javaClass.simpleName}")
         }
+    }
+
+    private fun shareDiagnosticLogs() {
+        if (diagnosticExporting) return
+        diagnosticExporting = true
+        toast("正在收集诊断日志…")
+        Thread {
+            val result = try {
+                DiagnosticLogs.export(this)
+            } catch (error: Throwable) {
+                Log.w(TAG, "diagnostic export failed: $error", error)
+                null
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                diagnosticExporting = false
+                if (result == null) {
+                    toast("导出失败，请稍后重试", long = true)
+                    return@post
+                }
+                toast("日志已保存到 ${result.displayPath}", long = true)
+                try {
+                    val uri = FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "$packageName.fileprovider",
+                        result.shareFile
+                    )
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/zip"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "MiLinkBridge 诊断日志")
+                        putExtra(Intent.EXTRA_TEXT, "MiLinkBridge ${versionLabel()} 诊断日志")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(send, "发送诊断日志给作者"))
+                } catch (error: Throwable) {
+                    Log.w(TAG, "share diagnostic failed: $error")
+                    toast("无法打开分享面板，日志仍在 ${result.displayPath}", long = true)
+                }
+            }
+        }.start()
     }
 
     private fun sendTestNotification() {
@@ -2377,6 +2419,14 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.width(12.dp))
                         SelectorChip(if (updateChecking) "检查中…" else "检查")
                     }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
+                    SettingsNavRow(
+                        title = "反馈诊断日志",
+                        summary = "打包连接守护、通知投递与去重日志到 下载/MiLinkBridge，并可直接分享给作者",
+                        value = if (diagnosticExporting) "正在导出…" else null,
+                        enabled = !diagnosticExporting,
+                        onClick = { shareDiagnosticLogs() }
+                    )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp))
                     SettingsNavRow(
                         title = "GitHub",

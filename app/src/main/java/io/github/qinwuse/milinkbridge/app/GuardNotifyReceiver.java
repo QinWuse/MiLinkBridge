@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
 import android.text.TextUtils;
+import android.util.Log;
 
 import io.github.qinwuse.milinkbridge.R;
 
@@ -23,12 +24,14 @@ public class GuardNotifyReceiver extends BroadcastReceiver {
     public static final String EXTRA_TEXT = "text";
     private static final String CHANNEL_ID = "milinkbridge_guard_notify";
     private static final int NOTIF_ID = 0x4d4d;
+    private static final String TAG = "MiLinkBridge";
 
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
         if (!ACTION_GUARD_NOTIFY.equals(intent.getAction())) return;
         String text = intent.getStringExtra(EXTRA_TEXT);
+        Log.i(TAG, "[guard-notify] received text=" + text);
         post(context, text);
     }
 
@@ -38,7 +41,16 @@ public class GuardNotifyReceiver extends BroadcastReceiver {
         try {
             NotificationManager manager =
                     (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) return;
+            if (manager == null) {
+                Log.w(TAG, "[guard-notify] NotificationManager unavailable");
+                return;
+            }
+            boolean notificationsEnabled = true;
+            if (Build.VERSION.SDK_INT >= 24) {
+                notificationsEnabled = manager.areNotificationsEnabled();
+            }
+            Log.i(TAG, "[guard-notify] post text=" + text
+                    + " notificationsEnabled=" + notificationsEnabled);
             if (Build.VERSION.SDK_INT >= 26) {
                 NotificationChannel channel = new NotificationChannel(
                         CHANNEL_ID, "连接状态改变通知", NotificationManager.IMPORTANCE_HIGH);
@@ -62,7 +74,8 @@ public class GuardNotifyReceiver extends BroadcastReceiver {
                     .setColor(Color.parseColor("#3D7BFF"))
                     .setContentIntent(contentIntent);
             manager.notify(NOTIF_ID, builder.build());
-        } catch (Throwable ignored) {
+        } catch (Throwable error) {
+            Log.w(TAG, "[guard-notify] post failed: " + error, error);
         }
     }
 }

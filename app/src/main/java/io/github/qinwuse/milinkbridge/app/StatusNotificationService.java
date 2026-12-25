@@ -51,6 +51,8 @@ public class StatusNotificationService extends Service {
     private NotificationManager notificationManager;
     private String cachedWatchModel;
     private int pollCount;
+    private StatusSnapshot lastSnapshot = new StatusSnapshot(false, "正在读取连接状态…", true,
+            "", "正在读取连接状态…");
 
     public static boolean isEnabled(Context context) {
         SharedPreferences p = context.getApplicationContext()
@@ -155,13 +157,24 @@ public class StatusNotificationService extends Service {
         notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         createChannel();
         // 必须在 onCreate/onStartCommand 内尽快进入前台，先显示占位内容
-        showForeground(new StatusSnapshot(false, "正在读取连接状态…", true,
-                "", "正在读取连接状态…"));
+        if (!showForeground(lastSnapshot)) {
+            running = false;
+            stopSelf();
+            return;
+        }
+        Log.i(TAG, "service created");
         mainHandler.postDelayed(pollRunnable, 300);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!running) return START_NOT_STICKY;
+        // 每次收到启动/刷新请求都重新声明前台状态，避免系统回收前台标记后常驻通知消失
+        if (!showForeground(lastSnapshot)) {
+            running = false;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (intent != null && ACTION_REFRESH.equals(intent.getAction())) {
             mainHandler.removeCallbacks(pollRunnable);
             mainHandler.post(pollRunnable);
@@ -174,6 +187,11 @@ public class StatusNotificationService extends Service {
         running = false;
         mainHandler.removeCallbacksAndMessages(null);
         worker.shutdownNow();
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Throwable ignored) {
+        }
+        Log.i(TAG, "service destroyed");
         super.onDestroy();
     }
 
@@ -186,12 +204,12 @@ public class StatusNotificationService extends Service {
                 final StatusSnapshot snapshot = readSnapshot();
                 mainHandler.post(() -> {
                     if (!running) return;
-                    try {
-                        if (notificationManager != null) {
-                            notificationManager.notify(NOTIF_ID, buildNotification(snapshot, false));
-                        }
-                    } catch (Throwable error) {
-                        Log.w(TAG, "notify failed: " + error);
+                    lastSnapshot = snapshot;
+                    // 通过 startForeground 刷新同一个通知 ID，确保前台服务标记与常驻通知保持有效
+                    if (!showForeground(snapshot)) {
+                        running = false;
+                        stopSelf();
+                        return;
                     }
                     if (running) mainHandler.postDelayed(pollRunnable, POLL_MS);
                 });
@@ -199,12 +217,18 @@ public class StatusNotificationService extends Service {
         }
     };
 
-    private void showForeground(StatusSnapshot snapshot) {
-        Notification notification = buildNotification(snapshot, true);
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTIF_ID, notification);
+    private boolean showForeground(StatusSnapshot snapshot) {
+        try {
+            Notification notification = buildNotification(snapshot, true);
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_ID, notification);
+            }
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "startForeground failed: " + error, error);
+            return false;
         }
     }
 
