@@ -189,7 +189,7 @@ public final class DiagnosticLogs {
         sb.append("root=").append(root).append('\n');
         try {
             if (root) {
-                boolean[] conn = LinkGuard.queryConnectionState();
+                boolean[] conn = LinkGuard.queryConnectionState(app);
                 if (conn != null) {
                     sb.append("connection_iphone=").append(conn[0]).append('\n');
                     sb.append("connection_watch=").append(conn[1]).append('\n');

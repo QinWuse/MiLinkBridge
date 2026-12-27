@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             if (isFinishing || isDestroyed) return
             watchIo.execute {
-                val state = LinkGuard.queryConnectionStateStable()
+                val state = LinkGuard.queryConnectionStateStable(applicationContext)
                 val rootAvailable = state != null || LinkGuard.hasRoot()
                 val name = if (rootAvailable) {
                     LinkGuard.queryWatchModel() ?: LinkGuard.queryWatchName()

@@ -2,7 +2,11 @@ package io.github.qinwuse.milinkbridge.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.os.Build;
 import android.util.Log;
+
+import io.github.qinwuse.milinkbridge.data.BridgeContract;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -12,6 +16,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -258,14 +263,15 @@ public final class LinkGuard {
     private static volatile boolean[] stableConnectionState;
     private static int stableIphoneMisses;
     private static int stableWatchMisses;
+    private static volatile boolean lastIphoneHookAuthoritative;
 
     /**
      * 经过防抖的连接状态：连接恢复立即生效；断开需要连续两次检测不到才确认，
      * 避免互联服务短时重注册 / GATT 抖动导致通知栏与 App 状态来回跳。
      * 读取失败时沿用上一次确认状态，不把临时异常显示成断开。
      */
-    public static synchronized boolean[] queryConnectionStateStable() {
-        boolean[] raw = queryConnectionState();
+    public static synchronized boolean[] queryConnectionStateStable(Context context) {
+        boolean[] raw = queryConnectionState(context);
         if (raw == null) {
             return stableConnectionState == null ? null : stableConnectionState.clone();
         }
@@ -278,6 +284,10 @@ public final class LinkGuard {
         if (raw[0]) {
             stableIphoneMisses = 0;
             stableConnectionState[0] = true;
+        } else if (lastIphoneHookAuthoritative) {
+            // Hook GATT callback 给出的是精确状态，断开时不需要再等两轮
+            stableIphoneMisses = 0;
+            stableConnectionState[0] = false;
         } else if (++stableIphoneMisses >= 2) {
             stableConnectionState[0] = false;
         }
@@ -294,13 +304,19 @@ public final class LinkGuard {
         stableConnectionState = null;
         stableIphoneMisses = 0;
         stableWatchMisses = 0;
+        lastIphoneHookAuthoritative = false;
     }
 
     /**
-     * 通过 root 读取当前连接状态，返回 [iPhone 已连接, Apple Watch 已连接]；
-     * 无 root 或读取失败时返回 null。
+     * 通过 root + 互联服务 GATT hook 读取当前连接状态，返回
+     * [iPhone 已连接, Apple Watch 已连接]；无 root 或读取失败时返回 null。
+     *
+     * <p>Android 17 的 GATT dump 含 Connection(connId)，旧版 awk 可继续使用；
+     * Android 16 / HyperOS 3 不再输出该行，因此优先采用 hook 在
+     * com.milink.service 进程内监听到的 BluetoothGatt 连接状态。
      */
-    public static boolean[] queryConnectionState() {
+    public static synchronized boolean[] queryConnectionState(Context context) {
+        lastIphoneHookAuthoritative = false;
         String script = String.join("\n",
                 "F=/data/local/tmp/milinkbridge_conn_$$.txt",
                 "dumpsys bluetooth_manager 2>/dev/null > \"$F\" || { rm -f \"$F\"; exit 1; }",
@@ -312,20 +328,88 @@ public final class LinkGuard {
                 "echo \"CONN $IC $WC\"");
         String out = runSu(script);
         if (out == null || "NO_SU".equals(out.trim())) return null;
+        boolean dumpsysIphone = false;
+        boolean dumpsysWatch = false;
+        boolean parsed = false;
         for (String raw : out.split("\n")) {
             String line = raw.trim();
             if (!line.startsWith("CONN ")) continue;
             String[] parts = line.split("\\s+");
             if (parts.length < 3) continue;
             try {
-                return new boolean[]{
-                        Integer.parseInt(parts[1]) > 0,
-                        Integer.parseInt(parts[2]) > 0
-                };
+                dumpsysIphone = Integer.parseInt(parts[1]) > 0;
+                dumpsysWatch = Integer.parseInt(parts[2]) > 0;
+                parsed = true;
             } catch (NumberFormatException ignored) {
             }
         }
-        return null;
+        if (!parsed) return null;
+
+        Map<String, String> status = readBridgeStatus(context);
+        long now = System.currentTimeMillis();
+        long lastNotif = parseLong(status.get(BridgeContract.STATUS_LAST_NOTIFICATION));
+        boolean hookKnown = false;
+        boolean hookConnected = false;
+        long hookChanged = 0L;
+        for (Map.Entry<String, String> entry : status.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith(BridgeContract.STATUS_GATT_STATE_PREFIX)) continue;
+            String proc = key.substring(BridgeContract.STATUS_GATT_STATE_PREFIX.length());
+            long updated = parseLong(status.get(BridgeContract.gattUpdatedKey(proc)));
+            if (updated <= 0 || now - updated > BridgeContract.GATT_HOOK_FRESH_MS) continue;
+            String state = entry.getValue();
+            if (!"1".equals(state) && !"0".equals(state)) continue;
+            hookKnown = true;
+            long changed = parseLong(status.get(BridgeContract.gattChangedKey(proc)));
+            if (changed > hookChanged) hookChanged = changed;
+            if ("1".equals(state)) hookConnected = true;
+        }
+
+        boolean iphoneConnected;
+        if (dumpsysIphone || (hookKnown && hookConnected)) {
+            iphoneConnected = true;
+        } else if (hookKnown) {
+            // hook 明确为断开；仅当之后又有新的 iPhone 通知到达，才认为 hook 漏了回连事件
+            iphoneConnected = lastNotif > 0 && lastNotif > hookChanged
+                    && now - lastNotif <= BridgeContract.DEVICE_CONNECTED_MS;
+        } else {
+            // Android 16 及以下 dump 不含 GATT 连接；hook 还没上报时用最近的
+            // iPhone 通知兜底，避免刚同步完通知仍显示未连接。Android 17+
+            // 继续以 dumpsys 为准，不用通知时间延长断连状态。
+            iphoneConnected = Build.VERSION.SDK_INT <= 36
+                    && lastNotif > 0
+                    && now - lastNotif <= BridgeContract.DEVICE_CONNECTED_MS;
+        }
+        lastIphoneHookAuthoritative = hookKnown;
+        return new boolean[]{iphoneConnected, dumpsysWatch};
+    }
+
+    private static Map<String, String> readBridgeStatus(Context context) {
+        Map<String, String> status = new HashMap<>();
+        if (context == null) return status;
+        try (Cursor cursor = context.getContentResolver().query(
+                BridgeContract.URI_STATUS, null, null, null, null)) {
+            if (cursor == null) return status;
+            int keyIndex = cursor.getColumnIndex(BridgeContract.COL_KEY);
+            int valueIndex = cursor.getColumnIndex(BridgeContract.COL_VALUE);
+            if (keyIndex < 0 || valueIndex < 0) return status;
+            while (cursor.moveToNext()) {
+                String key = cursor.getString(keyIndex);
+                if (key != null) status.put(key, cursor.getString(valueIndex));
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "read status failed: " + error);
+        }
+        return status;
+    }
+
+    private static long parseLong(String value) {
+        if (value == null) return 0L;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (Throwable ignored) {
+            return 0L;
+        }
     }
 
     /**
@@ -687,7 +771,28 @@ public final class LinkGuard {
                 "notify() { R=$(am broadcast --receiver-foreground --include-stopped-packages -a io.github.qinwuse.milinkbridge.action.GUARD_NOTIFY -n io.github.qinwuse.milinkbridge/.app.GuardNotifyReceiver --es text \"$1\" 2>&1); if echo \"$R\" | grep -qiE 'Error|Exception|denial'; then log \"通知发送失败: $1 $(echo \\\"$R\\\" | tr '\\n' ' ' | cut -c1-120)\"; else log \"通知已广播: $1\"; fi; }",
                 "log \"守护启动 iphone_interval=${INTERVALI}s watch_interval=${INTERVALW}s iphone=$IPHONE watch=$WATCH\"",
                 "refresh_bt() { dumpsys bluetooth_manager 2>/dev/null > \"$BTFILE\"; }",
-                "iphone_conn() { awk '/app_if:.*appName: com[.]milink[.]service/ {inm=1; next} /app_if:/ {inm=0} inm && /Connection\\(connId/ {c++} END{print c+0}' \"$BTFILE\" 2>/dev/null; }",
+                // GATT dump 在 Android 16 / HyperOS 3 不再列出活跃 Connection，
+                // 优先读互联服务内 BluetoothGatt 回调写出的状态文件；旧格式仍保留兜底
+                "hook_conn() {",
+                "  for HF in /storage/emulated/0/Android/data/com.milink.service/files/milinkbridge_gatt.state /data/user/0/com.milink.service/files/milinkbridge_gatt.state; do",
+                "    [ -f \"$HF\" ] || continue",
+                "    S=$(cat \"$HF\" 2>/dev/null)",
+                "    ST=${S%% *}",
+                "    TS=${S#* }",
+                "    case \"$ST\" in 1|0) ;; *) continue;; esac",
+                "    NOW=$(date +%s 2>/dev/null)",
+                "    [ -z \"$NOW\" ] && NOW=0; [ -z \"$TS\" ] && TS=0",
+                "    if [ \"$NOW\" -gt 0 ] && [ $((NOW - TS)) -le 180 ]; then echo \"$ST\"; return; fi",
+                "  done",
+                "  echo \"\"",
+                "}",
+                "iphone_conn() {",
+                "  C=$(awk '/app_if:.*appName: com[.]milink[.]service/ {inm=1; next} /app_if:/ {inm=0} inm && /Connection\\(connId/ {c++} END{print c+0}' \"$BTFILE\" 2>/dev/null)",
+                "  [ -z \"$C\" ] && C=0",
+                "  if [ \"$C\" -gt 0 ]; then echo \"$C\"; return; fi",
+                "  H=$(hook_conn)",
+                "  if [ \"$H\" = \"1\" ]; then echo 1; elif [ \"$H\" = \"0\" ]; then echo 0; else echo \"$C\"; fi",
+                "}",
                 "iphone_mac() { awk '/^  Bonded devices:/ {inb=1; next} inb && /^  [^ ]/ {inb=0} inb && /^    [^ ]+\\(/ {mac=$1; sub(/\\(.*/, \"\", mac); next} inb && /0000111f/ && mac != \"\" {print mac; exit}' \"$BTFILE\" 2>/dev/null; }",
                 "call_active() {",
                 "  CS=$(dumpsys telephony.registry 2>/dev/null | grep -m1 'mCallState=' | tr -dc '0-9')",

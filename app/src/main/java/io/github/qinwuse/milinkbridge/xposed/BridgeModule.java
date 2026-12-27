@@ -90,6 +90,12 @@ public final class BridgeModule extends XposedModule {
             String process = Application.getProcessName();
             boolean out = isOutgoingProcess(process);
             boolean in = isIncomingProcess(process);
+            // GATT callbacks can live in any MiLink process, so observe them
+            // everywhere in the package. Only the process that actually owns
+            // a GATT client publishes a per-process state key.
+            int gattInstalled = ConnectionHooks.install(this, param.getDefaultClassLoader());
+            Log.i(TAG, "gatt hook: " + gattInstalled + "/" + ConnectionHooks.HOOK_COUNT
+                    + " process=" + process);
             if (!out && !in) {
                 Log.i(TAG, "module loaded (idle): process=" + process);
                 return;
@@ -103,6 +109,8 @@ public final class BridgeModule extends XposedModule {
             int installed = ObserveHooks.install(this, param.getDefaultClassLoader(), out, in);
             int expected = (out ? ObserveHooks.OUT_HOOK_COUNT : 0)
                     + (in ? ObserveHooks.IN_HOOK_COUNT : 0);
+            installed += gattInstalled;
+            expected += ConnectionHooks.HOOK_COUNT;
             if (in) {
                 int icons = IconHooks.install(this, param.getDefaultClassLoader());
                 installed += icons;
@@ -128,12 +136,17 @@ public final class BridgeModule extends XposedModule {
             }
             BridgeClient.configure(installed + "/" + expected, miLinkVersion);
             if (ctx != null) {
+                ConnectionHooks.attachContext(ctx);
                 BridgeClient.ensureHeartbeat(ctx);
             } else {
                 // Application may not be initialized yet at module-load time.
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                     try {
-                        BridgeClient.ensureHeartbeat(currentApplication());
+                        android.content.Context late = currentApplication();
+                        if (late != null) {
+                            ConnectionHooks.attachContext(late);
+                            BridgeClient.ensureHeartbeat(late);
+                        }
                     } catch (Throwable ignored) {
                     }
                 }, 1500);

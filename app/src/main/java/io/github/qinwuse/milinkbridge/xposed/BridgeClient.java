@@ -78,6 +78,7 @@ final class BridgeClient {
         Context appContext = context.getApplicationContext();
         if (appContext == null) appContext = context;
         heartbeatContext = appContext;
+        ConnectionHooks.attachContext(appContext);
         if ("unknown".equals(milinkVersion)) {
             try {
                 String version = appContext.getPackageManager()

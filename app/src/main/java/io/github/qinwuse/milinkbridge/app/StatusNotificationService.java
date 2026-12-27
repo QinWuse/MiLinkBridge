@@ -317,7 +317,7 @@ public class StatusNotificationService extends Service {
             Log.w(TAG, "status query failed: " + error);
         }
 
-        boolean[] conn = LinkGuard.queryConnectionStateStable();
+        boolean[] conn = LinkGuard.queryConnectionStateStable(this);
         boolean rootOk = conn != null || lastSnapshot.rootOk;
         boolean iphoneConn;
         boolean watchConn = false;

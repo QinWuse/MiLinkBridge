@@ -31,6 +31,31 @@ public final class BridgeContract {
     /** Status flag published by the Bluetooth HFP hook: "1" while iPhone HFP client is connected. */
     public static final String STATUS_HFP_CONNECTED = "hfp_connected";
 
+    /**
+     * Per-process GATT connection state reported by the MiLink hook:
+     * "1" connected / "0" disconnected. Keyed by process name so multiple
+     * MiLink processes never overwrite each other's state.
+     */
+    public static final String STATUS_GATT_STATE_PREFIX = "gatt_state:";
+    /** Heartbeat timestamp (epoch ms) for a process's GATT state. */
+    public static final String STATUS_GATT_UPDATED_PREFIX = "gatt_updated:";
+    /** Last time (epoch ms) the process's GATT state actually changed. */
+    public static final String STATUS_GATT_CHANGED_PREFIX = "gatt_changed:";
+    /** A process's GATT state stays authoritative for this long without a refresh. */
+    public static final long GATT_HOOK_FRESH_MS = 90_000L;
+
+    public static String gattStateKey(String processName) {
+        return STATUS_GATT_STATE_PREFIX + (processName == null ? "" : processName);
+    }
+
+    public static String gattUpdatedKey(String processName) {
+        return STATUS_GATT_UPDATED_PREFIX + (processName == null ? "" : processName);
+    }
+
+    public static String gattChangedKey(String processName) {
+        return STATUS_GATT_CHANGED_PREFIX + (processName == null ? "" : processName);
+    }
+
     /** Base URI for user-imported custom icon pack entries. */
     public static final String URI_CUSTOM_BASE = "content://" + AUTHORITY + "/custom_icon/";
 

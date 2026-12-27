@@ -2,6 +2,15 @@
 
 所有重要变更记录在此文件。版本格式遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.1.7] - 2026-12-27（Build 0045）
+
+### Fixed
+- 修复 HyperOS 3 / Android 16 上 iPhone 已连接且通知同步正常，但 App 首页与常驻通知一直显示「未连接」的问题：Android 16 的蓝牙 GATT dump 不再输出活跃 `Connection(connId` 记录，导致旧的 awk 检测恒为 0；新增互联服务进程内 `BluetoothGatt` 连接回调监听作为连接状态来源，并保留 Android 17 dumpsys 检测与最近通知兜底
+- 修复 Android 16 上连接守护因同一 GATT dump 格式变化而误判 iPhone 断开、反复触发恢复的问题：守护脚本同步读取 hook 写出的连接状态文件
+
+### Other
+- 版本号升级至 1.1.7，构建号更新至 0045（versionCode 45）
+
 ## [1.1.6] - 2026-12-26（Build 0044）
 
 ### Added
