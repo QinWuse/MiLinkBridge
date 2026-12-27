@@ -134,7 +134,8 @@ public final class BridgeModule extends XposedModule {
                 }
             } catch (Throwable ignored) {
             }
-            BridgeClient.configure(installed + "/" + expected, miLinkVersion);
+            BridgeClient.configure(installed + "/" + expected, miLinkVersion,
+                    ObserveHooks.lastInstallDetail);
             if (ctx != null) {
                 ConnectionHooks.attachContext(ctx);
                 BridgeClient.ensureHeartbeat(ctx);

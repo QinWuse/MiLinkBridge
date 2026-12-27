@@ -41,8 +41,9 @@ import io.github.libxposed.api.XposedModule;
  */
 final class ObserveHooks {
     static final int OUT_HOOK_COUNT = 3;
-    static final int IN_HOOK_COUNT = 5;
+    static final int IN_HOOK_COUNT = 9;
     static final String TAG = "MiLinkBridge";
+    static volatile String lastInstallDetail = "";
 
     private static final String OUT_HANDLER =
             "com.xiaomi.dist.notification.listener.handle.NotificationHandler";
@@ -62,6 +63,8 @@ final class ObserveHooks {
             "com.xiaomi.dist.notification.handler.data.SourceDeviceInfo";
 
     private final XposedModule module;
+    private final java.util.List<String> okLabels = new java.util.ArrayList<>();
+    private final java.util.List<String> failLabels = new java.util.ArrayList<>();
 
     private ObserveHooks(XposedModule module) {
         this.module = module;
@@ -81,8 +84,13 @@ final class ObserveHooks {
             ok += hooks.hookInValid(cl) ? 1 : 0;
             ok += hooks.hookInSubscribed(cl) ? 1 : 0;
             ok += hooks.hookInPresent(cl) ? 1 : 0;
+            ok += hooks.hookInSms(cl) ? 1 : 0;
+            ok += hooks.hookInMiSms(cl) ? 1 : 0;
+            ok += hooks.hookInCall(cl) ? 1 : 0;
+            ok += hooks.hookInShow(cl) ? 1 : 0;
             ok += hooks.hookInDeviceAlias(cl) ? 1 : 0;
         }
+        lastInstallDetail = "ok=" + hooks.okLabels + " fail=" + hooks.failLabels;
         return ok;
     }
 
@@ -300,158 +308,195 @@ final class ObserveHooks {
         });
     }
 
+    private static final ThreadLocal<Object> IN_PROGRESS = new ThreadLocal<>();
+
     /**
      * Applies the per-app toggle and records history right before MiLink
      * hands an incoming iPhone notification to its presenters.
      */
     private boolean hookInPresent(ClassLoader cl) {
-        return install("IN-present", IN_PRESENTER, "handleNotification", cl, chain -> {
-            Object arg = chain.getArg(0);
-            if (arg == null) return chain.proceed();
+        return installFlexible("IN-present", IN_PRESENTER, "handleNotification", cl,
+                chain -> handleIncoming("IN-present", chain));
+    }
 
-            String appId = "";
-            String title = "";
-            String subtitle = "";
-            String message = "";
-            String date = "";
-            String messageType = "";
-            String verifyCode = "";
-            String positiveLabel = "";
-            String negativeLabel = "";
-            String device = "";
-            String deviceId = "";
-            int uid = -1;
-            try {
-                appId = str(call(arg, "appIdentifier"));
-                title = str(call(arg, "title"));
-                subtitle = str(call(arg, "subtitle"));
-                message = str(call(arg, "message"));
-                date = str(call(arg, "date"));
-                messageType = str(call(arg, "messageType"));
-                verifyCode = str(call(arg, "verifyCode"));
-                positiveLabel = str(call(arg, "positiveActionLabel"));
-                negativeLabel = str(call(arg, "negativeActionLabel"));
-                Object source = call(arg, "sourceDeviceInfo");
-                if (source != null) {
-                    device = rawDeviceName(source);
-                    deviceId = str(call(source, "deviceId"));
-                }
-                Object uidValue = call(arg, "notificationUid");
-                if (uidValue instanceof Integer) uid = (Integer) uidValue;
-            } catch (Throwable error) {
-                Log.w(TAG, "[IN-present] parse failed, passing through", error);
-                return chain.proceed();
+    /**
+     * Fallback taps: on older MiLink builds (e.g. 17.2.10 on HyperOS 3 Redmi)
+     * the presenter class/method can differ from 18.2.x. Every incoming ANCS
+     * notification still ends up in one of these downstream handlers, so hook
+     * them as well and suppress nested duplicates through IN_PROGRESS.
+     */
+    private boolean hookInSms(ClassLoader cl) {
+        return installFlexible("IN-sms",
+                "com.xiaomi.dist.notification.handler.handler.SmsMessageHandler",
+                "handleMessage", cl, chain -> handleIncoming("IN-sms", chain));
+    }
+
+    private boolean hookInMiSms(ClassLoader cl) {
+        return installFlexible("IN-misms",
+                "com.xiaomi.dist.notification.handler.handler.SmsMessageHandler",
+                "handleMiMessage", cl, chain -> handleIncoming("IN-misms", chain));
+    }
+
+    private boolean hookInCall(ClassLoader cl) {
+        return installFlexible("IN-call",
+                "com.xiaomi.dist.notification.handler.handler.CallHandler",
+                "handleCall", cl, chain -> handleIncoming("IN-call", chain));
+    }
+
+    private boolean hookInShow(ClassLoader cl) {
+        return installFlexible("IN-show",
+                "com.xiaomi.dist.notification.handler.NotificationController",
+                "showNotification", cl, chain -> handleIncoming("IN-show", chain));
+    }
+
+    private Object handleIncoming(String label, XposedInterface.Chain chain) throws Throwable {
+        Object arg = chain.getArg(0);
+        if (arg == null) return chain.proceed();
+        if (IN_PROGRESS.get() == arg) return chain.proceed();
+        Object previous = IN_PROGRESS.get();
+        IN_PROGRESS.set(arg);
+        try {
+            return processIncoming(label, arg, chain);
+        } finally {
+            if (previous == null) IN_PROGRESS.remove();
+            else IN_PROGRESS.set(previous);
+        }
+    }
+
+    private Object processIncoming(String label, Object arg, XposedInterface.Chain chain)
+            throws Throwable {
+        String appId = readText(arg, "appIdentifier", "appId", "packageName", "bundleId");
+        String title = readText(arg, "title");
+        String subtitle = readText(arg, "subtitle");
+        String message = readText(arg, "message", "content", "body");
+        String date = readText(arg, "date", "time", "timestamp");
+        String messageType = readText(arg, "messageType");
+        String verifyCode = readText(arg, "verifyCode");
+        String positiveLabel = readText(arg, "positiveActionLabel");
+        String negativeLabel = readText(arg, "negativeActionLabel");
+        String device = "";
+        String deviceId = "";
+        Object source = readValue(arg, "sourceDeviceInfo", "deviceInfo");
+        if (source != null) {
+            device = rawDeviceName(source);
+            deviceId = readText(source, "deviceId", "id");
+        }
+        int uid = readInt(arg, "notificationUid", "uid");
+        if (appId.isEmpty()) {
+            // Keep recording even if a newer/older MiLink renames the accessor:
+            // the user should still see the notification in history.
+            appId = "unknown";
+        }
+
+        // A notification sent from MiLinkBridge's own "send test notification"
+        // action makes the round trip phone -> iPhone -> ANCS -> phone. Bypass
+        // all filters/dedup so it can be used to preview the iPhone presentation
+        // and the custom "from" device label.
+        boolean bridgeTest = isBridgeTestNotification(title, subtitle, message);
+
+        Context context = null;
+        String contextSource = "presenter";
+        Throwable contextError = null;
+        try {
+            Object presenter = chain.getThisObject();
+            if (presenter != null) context = presenterContext(presenter);
+        } catch (Throwable error) {
+            contextError = error;
+        }
+        if (context == null) {
+            context = BridgeClient.peekContext();
+            contextSource = "peek";
+        }
+        if (context == null) {
+            context = currentApplicationContext();
+            contextSource = "application";
+        }
+        if (contextError != null) {
+            Log.w(TAG, "[" + label + "] context lookup failed, fallback=" + contextSource
+                    + ": " + contextError);
+        } else if (context == null) {
+            Log.w(TAG, "[" + label + "] context unavailable: filters/dedup/history skipped");
+        } else if (!"presenter".equals(contextSource)) {
+            Log.i(TAG, "[" + label + "] context fallback=" + contextSource);
+        }
+
+        // Any ANCS notification means the iPhone is actively connected.
+        BridgeClient.noteDeviceActivity(context, device);
+
+        if (context != null && BridgeConfig.ENABLE_APP_FILTER && !bridgeTest
+                && !"unknown".equals(appId) && !BridgeClient.isAppEnabled(context, appId)) {
+            Log.i(TAG, "[" + label + "] app=" + appId + " -> blocked(uid=" + uid
+                    + ", titleLen=" + length(title) + ", textLen=" + length(message) + ")");
+            if (BridgeConfig.ENABLE_HISTORY) {
+                BridgeClient.recordHistory(context, appId, title, message, device, uid,
+                        BridgeContract.STATUS_BLOCKED);
             }
-            if (appId.isEmpty()) return chain.proceed();
+            return null;
+        }
+        if (context != null && !"unknown".equals(appId)) prefetchAppIcon(context, appId);
 
-            // A notification sent from MiLinkBridge's own "send test notification"
-            // action makes the round trip phone -> iPhone -> ANCS -> phone. Bypass
-            // all filters/dedup so it can be used to preview the iPhone presentation
-            // and the custom "from" device label.
-            boolean bridgeTest = isBridgeTestNotification(title, subtitle, message);
+        boolean debugRepush = context != null && BridgeClient.isDebugRepushEnabled(context);
+        boolean dedupActive = context != null && BridgeClient.isDedupEnabled(context)
+                && !debugRepush && !bridgeTest;
 
-            Context context = null;
-            String contextSource = "presenter";
-            Throwable contextError = null;
-            try {
-                Object presenter = chain.getThisObject();
-                if (presenter != null) context = presenterContext(presenter);
-            } catch (Throwable error) {
-                contextError = error;
-            }
-            if (context == null) {
-                context = BridgeClient.peekContext();
-                contextSource = "peek";
-            }
-            if (context == null) {
-                context = currentApplicationContext();
-                contextSource = "application";
-            }
-            if (contextError != null) {
-                Log.w(TAG, "[IN-present] context lookup failed, fallback=" + contextSource
-                        + ": " + contextError);
-            } else if (context == null) {
-                Log.w(TAG, "[IN-present] context unavailable: filters/dedup/history skipped");
-            } else if (!"presenter".equals(contextSource)) {
-                Log.i(TAG, "[IN-present] context fallback=" + contextSource);
-            }
+        // MiLink re-pushes the whole iPhone notification centre whenever
+        // the service reconnects (not only at process start). Suppress
+        // notifications whose original iPhone timestamp is old; only
+        // recent, newly arrived notifications are shown. Debug mode skips
+        // this filter together with dedup.
+        long now = System.currentTimeMillis();
+        String fingerprint = NotificationDedup.fingerprint(deviceId, appId, date,
+                title, subtitle, message, messageType, verifyCode,
+                positiveLabel, negativeLabel);
+        String fp = NotificationDedup.shortFingerprint(fingerprint);
+        if (BridgeConfig.ENABLE_DEDUP && dedupActive
+                && NotificationDedup.isHistorical(date, now)) {
+            NotificationDedup.isDuplicateAndMark(context, fingerprint);
+            Log.i(TAG, "[" + label + "] app=" + appId + " -> skipped(old-repush)"
+                    + "(uid=" + uid + ", date=" + date
+                    + ", ageMs=" + NotificationDedup.ageMs(date, now)
+                    + ", fp=" + fp
+                    + ", titleLen=" + length(title)
+                    + ", textLen=" + length(message) + ")");
+            return null;
+        }
 
-            // Any ANCS notification means the iPhone is actively connected.
-            BridgeClient.noteDeviceActivity(context, device);
+        if (BridgeConfig.ENABLE_LOCAL_DEDUP && dedupActive
+                && NotificationDedup.isDuplicateOfLocal(context, appId, title, message)) {
+            Log.i(TAG, "[" + label + "] app=" + appId + " -> skipped(local-duplicate)"
+                    + "(uid=" + uid + ", fp=" + fp + ", titleLen=" + length(title)
+                    + ", textLen=" + length(message) + ")");
+            return null;
+        }
 
-            if (context != null && BridgeConfig.ENABLE_APP_FILTER && !bridgeTest
-                    && !BridgeClient.isAppEnabled(context, appId)) {
-                Log.i(TAG, "[IN-present] app=" + appId + " -> blocked(uid=" + uid
-                        + ", titleLen=" + length(title) + ", textLen=" + length(message) + ")");
-                if (BridgeConfig.ENABLE_HISTORY) {
-                    BridgeClient.recordHistory(context, appId, title, message, device, uid,
-                            BridgeContract.STATUS_BLOCKED);
-                }
-                return null;
-            }
-            if (context != null) prefetchAppIcon(context, appId);
-
-            boolean debugRepush = context != null && BridgeClient.isDebugRepushEnabled(context);
-            boolean dedupActive = context != null && BridgeClient.isDedupEnabled(context)
-                    && !debugRepush && !bridgeTest;
-
-            // MiLink re-pushes the whole iPhone notification centre whenever
-            // the service reconnects (not only at process start). Suppress
-            // notifications whose original iPhone timestamp is old; only
-            // recent, newly arrived notifications are shown. Debug mode skips
-            // this filter together with dedup.
-            long now = System.currentTimeMillis();
-            String fingerprint = NotificationDedup.fingerprint(deviceId, appId, date,
-                    title, subtitle, message, messageType, verifyCode,
-                    positiveLabel, negativeLabel);
-            String fp = NotificationDedup.shortFingerprint(fingerprint);
-            if (BridgeConfig.ENABLE_DEDUP && dedupActive
-                    && NotificationDedup.isHistorical(date, now)) {
-                NotificationDedup.isDuplicateAndMark(context, fingerprint);
-                Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(old-repush)"
-                        + "(uid=" + uid + ", date=" + date
-                        + ", ageMs=" + NotificationDedup.ageMs(date, now)
-                        + ", fp=" + fp
+        if (BridgeConfig.ENABLE_DEDUP && dedupActive) {
+            if (NotificationDedup.isDuplicateAndMark(context, fingerprint)) {
+                Log.i(TAG, "[" + label + "] app=" + appId + " -> skipped(duplicate uid=" + uid
+                        + ", date=" + date + ", fp=" + fp
                         + ", titleLen=" + length(title)
                         + ", textLen=" + length(message) + ")");
                 return null;
             }
+        }
 
-            if (BridgeConfig.ENABLE_LOCAL_DEDUP && dedupActive
-                    && NotificationDedup.isDuplicateOfLocal(context, appId, title, message)) {
-                Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(local-duplicate)"
-                        + "(uid=" + uid + ", fp=" + fp + ", titleLen=" + length(title)
-                        + ", textLen=" + length(message) + ")");
-                return null;
-            }
-
-            if (BridgeConfig.ENABLE_DEDUP && dedupActive) {
-                if (NotificationDedup.isDuplicateAndMark(context, fingerprint)) {
-                    Log.i(TAG, "[IN-present] app=" + appId + " -> skipped(duplicate uid=" + uid
-                            + ", date=" + date + ", fp=" + fp
-                            + ", titleLen=" + length(title)
-                            + ", textLen=" + length(message) + ")");
-                    return null;
-                }
-            }
-
-            Object result = chain.proceed();
-            Log.i(TAG, "[IN-present] app=" + appId + " -> shown(uid=" + uid
-                    + ", date=" + date + ", ageMs=" + NotificationDedup.ageMs(date, now)
-                    + ", dedup=" + (dedupActive ? "on" : "off")
-                    + ", ctx=" + contextSource
-                    + ", fp=" + fp
-                    + ", titleLen=" + length(title) + ", textLen=" + length(message)
-                    + ", device=" + device + ")");
-            if (context != null) {
+        Object result = chain.proceed();
+        Log.i(TAG, "[" + label + "] app=" + appId + " -> shown(uid=" + uid
+                + ", date=" + date + ", ageMs=" + NotificationDedup.ageMs(date, now)
+                + ", dedup=" + (dedupActive ? "on" : "off")
+                + ", ctx=" + contextSource
+                + ", fp=" + fp
+                + ", titleLen=" + length(title) + ", textLen=" + length(message)
+                + ", device=" + device + ")");
+        if (context != null) {
+            if (!"unknown".equals(appId)) {
                 BridgeClient.syncSms(context, appId, title, subtitle, message, date);
-                if (BridgeConfig.ENABLE_HISTORY) {
-                    BridgeClient.recordHistory(context, appId, title, message, device, uid,
-                            BridgeContract.STATUS_SYNCED);
-                }
             }
-            return result;
-        });
+            if (BridgeConfig.ENABLE_HISTORY) {
+                BridgeClient.recordHistory(context, appId, title, message, device, uid,
+                        BridgeContract.STATUS_SYNCED);
+            }
+        }
+        return result;
     }
 
     /**
@@ -638,14 +683,104 @@ final class ObserveHooks {
                 default -> throw new IllegalArgumentException("unknown hook " + label);
             };
             module.hook(method).intercept(chain -> interceptor.intercept(chain));
+            okLabels.add(label);
             Log.i(TAG, "[hook-ok] " + label + " -> " + className + "#" + methodName
                     + "(" + method.getParameterCount() + " args)");
             return true;
         } catch (Throwable error) {
+            failLabels.add(label);
             Log.e(TAG, "[hook-fail] " + label + " -> " + className + "#" + methodName
                     + " : " + error, error);
             return false;
         }
+    }
+
+    /** Resolves a single-argument hook by method name, tolerating version-specific types. */
+    private boolean installFlexible(String label, String className, String methodName,
+                                    ClassLoader cl, ChainInterceptor interceptor) {
+        try {
+            Method method = resolveAny(cl, className, methodName);
+            module.hook(method).intercept(chain -> interceptor.intercept(chain));
+            okLabels.add(label);
+            Log.i(TAG, "[hook-ok] " + label + " -> " + className + "#" + methodName
+                    + "(" + method.getParameterCount() + " args) " + method.getParameterTypes()[0].getName());
+            return true;
+        } catch (Throwable error) {
+            failLabels.add(label);
+            Log.e(TAG, "[hook-fail] " + label + " -> " + className + "#" + methodName
+                    + " : " + error, error);
+            return false;
+        }
+    }
+
+    private static Method resolveAny(ClassLoader cl, String className, String methodName)
+            throws Exception {
+        Class<?> owner = Class.forName(className, false, cl);
+        Method fallback = null;
+        for (Class<?> type = owner; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (!methodName.equals(method.getName())) continue;
+                if (method.getParameterCount() != 1) continue;
+                if (method.getParameterTypes()[0].getName().contains("NotificationData")) {
+                    method.setAccessible(true);
+                    return method;
+                }
+                if (fallback == null) fallback = method;
+            }
+        }
+        if (fallback != null) {
+            fallback.setAccessible(true);
+            return fallback;
+        }
+        throw new NoSuchMethodException(className + "#" + methodName + "(1 arg)");
+    }
+
+    private static Object readValue(Object target, String... names) {
+        if (target == null) return null;
+        Class<?> type = target.getClass();
+        for (String name : names) {
+            try {
+                Method method = type.getMethod(name);
+                if (method.getParameterCount() == 0) return method.invoke(target);
+            } catch (Throwable ignored) {
+            }
+            String cap = Character.toUpperCase(name.charAt(0)) + name.substring(1);
+            for (String getter : new String[]{"get" + cap, "is" + cap}) {
+                try {
+                    Method method = type.getMethod(getter);
+                    if (method.getParameterCount() == 0) return method.invoke(target);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        for (String name : names) {
+            for (Class<?> cls = type; cls != null; cls = cls.getSuperclass()) {
+                try {
+                    Field field = cls.getDeclaredField(name);
+                    field.setAccessible(true);
+                    return field.get(target);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String readText(Object target, String... names) {
+        Object value = readValue(target, names);
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private static int readInt(Object target, String... names) {
+        Object value = readValue(target, names);
+        if (value instanceof Number) return ((Number) value).intValue();
+        if (value != null) {
+            try {
+                return Integer.parseInt(String.valueOf(value));
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
     }
 
     private static Method resolve(ClassLoader cl, String className, String methodName,

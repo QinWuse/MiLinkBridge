@@ -82,6 +82,10 @@ final class ConnectionHooks {
         Context app = context.getApplicationContext();
         if (app == null) app = context;
         appContext = app;
+        try {
+            BridgeClient.attachHostContext(app);
+        } catch (Throwable ignored) {
+        }
         if (initialized) {
             publish(System.currentTimeMillis());
         }

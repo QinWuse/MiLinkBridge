@@ -57,15 +57,63 @@ final class BridgeClient {
     private static volatile ScheduledExecutorService heartbeatScheduler;
     private static volatile Context heartbeatContext;
     private static volatile String hooksSummary = "unknown";
+    private static volatile String hookDetail = "";
     private static volatile String milinkVersion = "unknown";
+    private static volatile String hostProcess = "";
 
     private BridgeClient() {
     }
 
     /** Stores the hook install summary (safe to call without a Context). */
     static void configure(String hooks, String version) {
+        configure(hooks, version, "");
+    }
+
+    static void configure(String hooks, String version, String detail) {
         hooksSummary = hooks == null || hooks.isEmpty() ? "unknown" : hooks;
+        hookDetail = detail == null ? "" : detail;
         if (version != null && !version.isEmpty()) milinkVersion = version;
+        if (hostProcess.isEmpty()) hostProcess = currentProcessName();
+    }
+
+    private static String currentProcessName() {
+        try {
+            String name = android.app.Application.getProcessName();
+            return name == null ? "" : name;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String safeProcessKey() {
+        String proc = hostProcess;
+        if (proc == null || proc.isEmpty()) {
+            proc = currentProcessName();
+            if (!proc.isEmpty()) hostProcess = proc;
+        }
+        if (proc == null || proc.isEmpty()) return "";
+        return proc.replaceAll("[^A-Za-z0-9_.-]", "_");
+    }
+
+    /**
+     * Binds a host Application context without calling back into
+     * ConnectionHooks (used by ConnectionHooks after it obtains a late context).
+     */
+    static void attachHostContext(Context context) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        if (appContext == null) appContext = context;
+        heartbeatContext = appContext;
+        if ("unknown".equals(milinkVersion)) {
+            try {
+                String version = appContext.getPackageManager()
+                        .getPackageInfo("com.milink.service", 0).versionName;
+                if (version != null && !version.isEmpty()) milinkVersion = version;
+            } catch (Throwable ignored) {
+            }
+        }
+        writeHeartbeat();
+        startHeartbeatScheduler();
     }
 
     /**
@@ -79,15 +127,10 @@ final class BridgeClient {
         if (appContext == null) appContext = context;
         heartbeatContext = appContext;
         ConnectionHooks.attachContext(appContext);
-        if ("unknown".equals(milinkVersion)) {
-            try {
-                String version = appContext.getPackageManager()
-                        .getPackageInfo("com.milink.service", 0).versionName;
-                if (version != null && !version.isEmpty()) milinkVersion = version;
-            } catch (Throwable ignored) {
-            }
-        }
-        writeHeartbeat();
+        attachHostContext(appContext);
+    }
+
+    private static void startHeartbeatScheduler() {
         if (heartbeatScheduler != null) return;
         synchronized (BridgeClient.class) {
             if (heartbeatScheduler != null) return;
@@ -113,6 +156,11 @@ final class BridgeClient {
         values.put(BridgeContract.STATUS_HEARTBEAT, String.valueOf(System.currentTimeMillis()));
         values.put(BridgeContract.STATUS_HOOKS, hooksSummary);
         values.put(BridgeContract.STATUS_MILINK_VERSION, milinkVersion);
+        String procKey = safeProcessKey();
+        if (!procKey.isEmpty()) {
+            values.put("hooks:" + procKey, hooksSummary);
+            if (!hookDetail.isEmpty()) values.put("hookdetail:" + procKey, hookDetail);
+        }
         try {
             context.getContentResolver().update(BridgeContract.URI_STATUS, values, null, null);
         } catch (Throwable error) {
