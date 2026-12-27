@@ -4,7 +4,7 @@
 
 ![Android](https://img.shields.io/badge/Android-14%2B-3DDC84)
 ![LSPosed](https://img.shields.io/badge/LSPosed-API%20101%2B-3482FF)
-![Version](https://img.shields.io/badge/version-1.1.7-blue)
+![Version](https://img.shields.io/badge/version-1.1.8-blue)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-lightgrey)
 
 <img src="docs/assets/icon.png" width="96" alt="MiLink Bridge 图标" />
@@ -144,7 +144,7 @@ Hook 按作用域与进程拆分：
 | 系统 | HyperOS OS4.0.5.0.XOHCNXM（Android 17） |
 | Root | KernelSU + LSPosed 2.2.2（libxposed API 101） |
 | 小米互联服务 | `com.milink.service` 18.2.5.0 |
-| 应用版本 | v1.1.7（versionCode 45） |
+| 应用版本 | v1.1.8（versionCode 46） |
 
 **其它设备**
 
@@ -170,7 +170,7 @@ Hook 按作用域与进程拆分：
 
 ### 主界面
 
-- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.1.7 (0045)`），滚动时渐进模糊下方内容；连续点击顶栏标题 5 次会显示隐藏的调试模式开关并提示「调试模式开关已显示」。状态卡片依次显示「模块运行中」（绿色指示灯）、更新时间、「iPhone 型号 · 正在同步通知」（未连接时显示「iPhone未连接」并整行标红）、「Apple Watch 型号 · 正在同步通知 / 未连接」；关闭 Apple Watch 功能后不再显示手表行。
+- **顶部栏与状态卡片**：Miuix 玻璃顶栏只保留标题与版本号（`v1.1.8 (0046)`），滚动时渐进模糊下方内容；连续点击顶栏标题 5 次会显示隐藏的调试模式开关并提示「调试模式开关已显示」。状态卡片依次显示「模块运行中」（绿色指示灯）、更新时间、「iPhone 型号 · 正在同步通知」（未连接时显示「iPhone未连接」并整行标红）、「Apple Watch 型号 · 正在同步通知 / 未连接」；关闭 Apple Watch 功能后不再显示手表行。
 - **悬浮 Dock 栏**：柔光玻璃材质的悬浮导航，分为「模块设置」「手表连接」「应用开关」「通知历史」四个等宽标签，图标在上、文字在下；滑块可按住左右拖动切换，也可直接点按。打开应用默认停在「模块设置」。手机竖屏时悬浮在屏幕底部，横屏与平板自动停靠到屏幕左侧并变为竖排。
 - **模块设置**：分为「通知图标」「通知偏好」「后台保活」「通话扩展」「短信扩展」「模块界面」六项入口，采用统一的渐变圆角线形图标；「手动拉取图标」整合在「通知图标」页面内；「更多功能」归类集中放置「折叠屏桌面」与「平板解锁互联」，高级与关于项保持独立。调试模式卡片默认隐藏，连续点击首页标题栏 5 次后显示并提示「调试模式开关已显示」。「通话扩展」提供「电话应用左上角选择呼叫方」开关、可直接选择的「当前默认拨号线路」（自动优先iPhone、iPhone、本机SIM卡或指定SIM卡）与「iPhone通话自动录音」；「短信扩展」提供「同步iPhone短信到系统短信」与「测试iPhone短信入库」。
 - **应用开关与通知历史**：顶部使用小米互联服务内置 iPhone 图标的同步卡片，显示同步状态、当前 iPhone 型号以及今日同步 / 记录应用 / 已拦截统计。

@@ -2,6 +2,15 @@
 
 所有重要变更记录在此文件。版本格式遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.1.8] - 2026-12-27（Build 0046）
+
+### Fixed
+- 修复 Root 模式保活看门狗脚本偶发产生高 CPU `tr` 进程的问题：不再使用 Toybox `tr` 读取 `/proc/$pid/cmdline`，改为先校验 `/proc/$pid/status` 与 `comm` 可读，再用 shell 内建 `read` 读取进程名，避免进程刚退出时残留的 proc 节点导致 `tr` 收不到 EOF 而空转占用 CPU
+- 启动或关闭保活看门狗时先结束旧脚本及其子进程，更新模块后打开 App 会自动替换仍在运行的旧版脚本，不再需要等待重启
+
+### Other
+- 版本号升级至 1.1.8，构建号更新至 0046（versionCode 46）
+
 ## [1.1.7] - 2026-12-27（Build 0045）
 
 ### Fixed

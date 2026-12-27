@@ -156,9 +156,15 @@ public final class RootKeepAlive {
                 "  am set-standby-bucket com.milink.service active >/dev/null 2>&1",
                 "  am set-standby-bucket io.github.qinwuse.milinkbridge active >/dev/null 2>&1",
                 "  for d in /proc/[0-9]*; do",
-                "    C=$(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null)",
+                // 不再调用 Toybox tr 读取 cmdline：进程刚退出时残留的
+                // /proc/$pid 可能让 tr 收不到 EOF 而空转占满 CPU。
+                // 用 shell 内建 read 读取单行 comm，并先确认进程文件仍可读。
+                "    [ -r \"$d/status\" ] || continue",
+                "    [ -r \"$d/comm\" ] || continue",
+                "    C=\"\"",
+                "    IFS= read -r C < \"$d/comm\" 2>/dev/null || continue",
                 "    case \"$C\" in",
-                "      *com.milink.service*|*com.milink.crossdeviceservice*)",
+                "      com.milink.serv*|com.milink.cros*)",
                 "        echo -900 > \"$d/oom_score_adj\" 2>/dev/null",
                 "        ;;",
                 "    esac",
@@ -168,15 +174,43 @@ public final class RootKeepAlive {
                 "");
     }
 
+    private static String buildStopOldWatchdogScript() {
+        return String.join("\n",
+                "PIDFILE=" + PID_FILE,
+                "if [ -f \"$PIDFILE\" ]; then",
+                "  OLD=$(cat \"$PIDFILE\" 2>/dev/null)",
+                "  case \"$OLD\" in ''|*[!0-9]*) OLD=\"\" ;; esac",
+                "  if [ -n \"$OLD\" ] && kill -0 \"$OLD\" 2>/dev/null; then",
+                "    # 先结束旧看门狗的子进程（例如旧版脚本遗留的 tr），",
+                "    # 再结束旧脚本，避免遗留高 CPU 子进程。",
+                "    for s in /proc/[0-9]*/stat; do",
+                "      [ -r \"$s\" ] || continue",
+                "      IFS= read -r L < \"$s\" 2>/dev/null || continue",
+                "      R=${L##*) }",
+                "      set -- $R",
+                "      if [ \"$2\" = \"$OLD\" ]; then",
+                "        P=${s#/proc/}",
+                "        P=${P%/stat}",
+                "        case \"$P\" in ''|*[!0-9]*) ;; *) kill -9 \"$P\" 2>/dev/null ;; esac",
+                "      fi",
+                "    done",
+                "    kill \"$OLD\" 2>/dev/null",
+                "    sleep 1",
+                "    kill -9 \"$OLD\" 2>/dev/null",
+                "  fi",
+                "  rm -f \"$PIDFILE\"",
+                "fi");
+    }
+
     private static String buildEnableLauncher(String scriptPath) {
         return String.join("\n",
+                buildStopOldWatchdogScript(),
                 "if command -v nohup >/dev/null 2>&1; then",
                 "  nohup sh '" + scriptPath + "' >/dev/null 2>&1 &",
                 "else",
                 "  sh '" + scriptPath + "' >/dev/null 2>&1 &",
                 "fi",
                 "sleep 1",
-                "PIDFILE=" + PID_FILE,
                 "if [ -f \"$PIDFILE\" ] && kill -0 \"$(cat \"$PIDFILE\")\" 2>/dev/null; then",
                 "  echo " + MARKER_OK,
                 "else",
@@ -187,12 +221,7 @@ public final class RootKeepAlive {
 
     private static String buildDisableScript() {
         return String.join("\n",
-                "PIDFILE=" + PID_FILE,
-                "if [ -f \"$PIDFILE\" ]; then",
-                "  OLD=$(cat \"$PIDFILE\" 2>/dev/null)",
-                "  [ -n \"$OLD\" ] && kill \"$OLD\" 2>/dev/null",
-                "  rm -f \"$PIDFILE\"",
-                "fi",
+                buildStopOldWatchdogScript(),
                 "cmd deviceidle whitelist -com.milink.service >/dev/null 2>&1",
                 "cmd deviceidle whitelist -io.github.qinwuse.milinkbridge >/dev/null 2>&1",
                 "cmd appops set com.milink.service RUN_IN_BACKGROUND default >/dev/null 2>&1",
