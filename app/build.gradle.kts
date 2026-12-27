@@ -6,6 +6,7 @@ plugins {
 }
 
 val keystorePropsFile = rootProject.file("keystore.properties")
+val appVersionName = "1.1.9"
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.isFile) {
         keystorePropsFile.inputStream().use { load(it) }
@@ -68,6 +69,15 @@ android {
     lint {
         abortOnError = false
         warningsAsErrors = false
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val apkName = "MiLinkBridge-v$appVersionName.apk"
+        variant.outputs.forEach { output ->
+            output.outputFileName.set(apkName)
+        }
     }
 }
 
